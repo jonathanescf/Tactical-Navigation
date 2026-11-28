@@ -16,10 +16,10 @@ USV_inputs = {
     "m": 1000,        # kg, loaded displacement
     "length": 5,          # m
     "width": 1.3,         # m
-    "u_max": 27,          # m/s (~97 km/h), performance target used to derive dq_u
+    "u_max": 6,          # m/s (~97 km/h), performance target used to derive dq_u
 
     # propulsion
-    "T_max": 1000,        # N per motor, static thrust
+    "T_max": 2000,        # N per motor, static thrust
     "tau_motors": 1,      # s, motor modeled as first order wrt cmd
     "prop_lever": 0.5,    # m, lever arm from center of gravity to each motor
 

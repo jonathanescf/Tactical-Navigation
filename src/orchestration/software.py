@@ -12,8 +12,8 @@ from src.simulation.clock import clock
 
 
 class software:
-    def __init__(self, parameters, path_scenario, headless=False, max_ticks=None):
-        self.engine = engine(parameters, path_scenario, publish = not headless)
+    def __init__(self, specs, parameters, path_scenario, headless=False, max_ticks=None):
+        self.engine = engine(specs, parameters, path_scenario, publish = not headless)
         self.max_ticks = max_ticks
         self.trace=[]
         self.software_running = True
@@ -44,8 +44,9 @@ class software:
 
 
 class engine:
-    def __init__(self, parameters, path_scenario, publish = False): 
-        self.parameters = parameters   
+    def __init__(self,specs,  parameters, path_scenario, publish = False): 
+        self.parameters = parameters  
+        self.specs = specs 
         scenario = load_scenario(path_scenario)
         self.publish = publish
         self.latest_static_snapshot = None
@@ -54,10 +55,11 @@ class engine:
         # Create instances of the main classes
         self.clock = clock(self.parameters["dt"])
         self.terrain = build_terrain(scenario)
-        self.discrete_terrain = discrete_terrain(self.terrain, resolution = 0.5)
+        self.discrete_terrain = discrete_terrain(self.terrain, resolution = 0.25)
         self.mission = build_mission(scenario)
         self.fleet = build_fleet(self.parameters, self.terrain)
-        self.supervisor = supervisor(self.discrete_terrain.occupancy_grid, 
+        self.supervisor = supervisor(self.specs,
+                                     self.discrete_terrain.occupancy_grid, 
                                      self.discrete_terrain.resolution, 
                                      self.discrete_terrain.origin, 
                                      self.fleet.brains, 

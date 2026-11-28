@@ -75,12 +75,12 @@ class discrete_terrain:
     def __init__(self, terrain, resolution):
         self.margin = 10
         self.occupancy_grid = self.build_occupancy_grid(terrain, resolution)   #outside input, we could say it comes from satelite or a aerial drone
-        self.origin = self.get_origin(terrain) #coords of top left corner (NW corner). updating when building coordgrid
+        self.origin = self.get_origin(terrain) #coords of bottom left corner (SW corner). updating when building coordgrid
         self.resolution = resolution #size of one cell in discrete terrain
 
         
 
-    def get_origin(self, terrain):
+    def get_origin(self, terrain): # SW corner
         x0 = terrain.bounds[0] - terrain.base_size[0]
         x1, y0, y1 = terrain.bounds[1:] 
         return (x0 - self.margin, y0 - self.margin)

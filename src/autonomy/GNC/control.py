@@ -14,7 +14,7 @@ class USV_Control:
 
         #TODO! Faire une vraie etude pour trouver les bons gains, le tatonnement ne suffit pas!!!
         Kp_u = 50
-        Kp_psi  = 300
+        Kp_psi  = 3000
 
         U_sum_feedforward = 255 * (self.u_des/self.max_speed)
 

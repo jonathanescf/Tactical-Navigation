@@ -5,13 +5,14 @@ from src.autonomy.world_processor import process_world
 
 
 class supervisor:
-    def __init__(self, occupancy_gridmap, gridmap_precision, gridmap_origin, brains, mission_info):
-        self.processed_world = process_world(occupancy_gridmap, 
+    def __init__(self, specs, occupancy_gridmap, gridmap_precision, gridmap_origin, brains, mission_info):
+        self.processed_world = process_world(specs,
+                                             occupancy_gridmap, 
                                              gridmap_precision, 
                                              gridmap_origin, 
-                                             low_res = 1, 
+                                             low_res = 0.5, 
                                              inflation_length = 2.5,
-                                             decay_length = 10)
+                                             decay_length = 5)
         self.mission_info = mission_info
         self.brains = brains
         self.asset_init = False
@@ -23,7 +24,7 @@ class supervisor:
         goal_ind =  self.processed_world.get_ind_from_coord(*wp_goal)
         print("start_ind = ", start_ind)
         print("goal_ind = ", goal_ind)  
-        path = A_star(self.processed_world.occupancy_gridmap, self.processed_world.cost_gridmap, start_ind, goal_ind)
+        path = A_star(self.processed_world.coord_gridmap, self.processed_world.cost_gridmap, start_ind, goal_ind)
         if path is not None:
             smoothed_path = smooth_path_with_hermite_spline(path, wp_min_dist=0.5)
             return smoothed_path + [wp_goal] # couldnt fin why smoothed path doesnt include the last wp automatically
