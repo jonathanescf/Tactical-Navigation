@@ -20,7 +20,7 @@ USV_inputs = {
 
     # propulsion
     "T_max": 5000,        # N per motor, static thrust
-    "tau_motors": 0.1,      # s, motor modeled as first order wrt cmd
+    "tau_motors": 0.25,      # s, motor modeled as first order wrt cmd
     "prop_lever": 0.25,    # m, lever arm from center of gravity to each motor
 
     # added mass, as a fraction of m and Iz
