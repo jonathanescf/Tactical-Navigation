@@ -55,7 +55,7 @@ rectangles = [
 [mission]
 type = "a_star"
 
-arrival_radius = 2 # validation distance for a waypoint
+arrival_radius = 10 # validation distance for a waypoint
 
 waypoints = [
     [  150, -150],

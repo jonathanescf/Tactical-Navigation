@@ -2,16 +2,21 @@
 ### For now, a simple script is efficient, a better architecture/factorization might be needed for more complex algorithms.
 
 
-from src.autonomy.guidance.guidance import USV_Guidance
-from src.autonomy.control import USV_Control
-from src.autonomy.navigation import USV_Navigation
+from src.autonomy.GNC.guidance import USV_Guidance
+from src.autonomy.GNC.control import USV_Control
+from src.autonomy.GNC.navigation import USV_Navigation
 from src.autonomy.mission import USV_Mission
 
 
 
 class USV_brain(USV_Mission, USV_Guidance, USV_Navigation, USV_Control):
     def __init__(self, ardu, gps, imu, max_speed): #no need to tell the type for dependancy purpose. 
-                                        # USV_brain just communicates with the objects given without knowing what they are
+                                                   # USV_brain just communicates with the objects given without knowing what they are
+        
+        USV_Mission.__init__(self) 
+        USV_Guidance.__init__(self) 
+        USV_Navigation.__init__(self)
+        USV_Control.__init__(self)
         self.ardu = ardu
         self.gps = gps
         self.imu = imu
@@ -30,6 +35,7 @@ class USV_brain(USV_Mission, USV_Guidance, USV_Navigation, USV_Control):
         return self.waypoints[self.wp_index]
 
     def brain_step(self):
+        self.update_nav_state()
         nav_state = self.get_nav_state()
         self.ongoing_target_state = self.next_target()
         if self.ongoing_target_state is None:
