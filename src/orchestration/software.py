@@ -17,6 +17,7 @@ class software:
         self.max_ticks = max_ticks
         self.trace=[]
         self.software_running = True
+
         if headless:
             self.run_headless()
         else: 
@@ -58,7 +59,8 @@ class engine:
         self.discrete_terrain = discrete_terrain(self.terrain, resolution = 0.25)
         self.mission = build_mission(scenario)
         self.fleet = build_fleet(self.parameters, self.terrain)
-        self.supervisor = supervisor(self.specs,
+        self.supervisor = supervisor(self.clock,
+                                     self.specs,
                                      self.discrete_terrain.occupancy_grid, 
                                      self.discrete_terrain.resolution, 
                                      self.discrete_terrain.origin, 
@@ -67,8 +69,12 @@ class engine:
         self.simulator = simulator(self.fleet.bodies, 
                                    self.parameters)
 
+        self._last_rt = None #for debug
+
         #initalizes all attribuites at t=0
         self.prime()
+
+
 
     def prime(self):
         self.fleet.update_sensor_step(0)
@@ -81,7 +87,6 @@ class engine:
             self.supervisor.fulfill_mission_step()
             self.simulator.global_physic_step()
             self.clock.advance()
-            self.record_trace
             if self.publish:
                 self.latest_dynamic_snapshot = self.dynamic_snapshot() 
             
@@ -121,47 +126,93 @@ class engine:
         }
 
     def dynamic_snapshot(self) -> dict:
+        # helpers locaux
+        f = lambda x: None if x is None else float(x)
+        xyn = lambda a: {"X": float(a[0]), "Y": float(a[1]), "N": float(a[2])}
+        angle_err = lambda a, b: None if a is None or b is None else float(((a - b)+np.pi)%(2*np.pi)-np.pi)
+
+
         assets = []
         for asset_id, body in self.fleet.bodies.items():
             brain = self.fleet.brains[asset_id]
+            s = body.get_full_state()
 
-            x, y, psi_rad, u, v, r, Ul, Ur, Tl, Tr = body.get_space_state()
+            x, y, psi = (float(a) for a in s["eta"])
+            u, v, r = (float(a) for a in s["nu"])
             x_hat, y_hat, psi_hat, u_hat, v_hat, r_hat = brain.get_nav_state()
             u_des, psi_des = brain.u_des, brain.psi_des
             target = brain.ongoing_target_state
+            has_pose = x_hat is not None and y_hat is not None
 
-            if x_hat is not None: 
-                estimated_pose = {"x": float(x_hat), "y": float(y_hat), "psi_rad": float(psi_hat)}
-            else:
-                estimated_pose = {"x": float(0), "y": float(0), "psi_rad": float(0)}
+            sog = float(np.hypot(u, v))
+            beta = float(np.arctan2(v, u)) if sog > 0.1 else 0.0
+            T_max = self.parameters["USV_specs"]["T_max"]
+            u_max = self.parameters["USV_specs"]["u_max"]
 
             assets.append({
                 "id": asset_id,
                 "type": self.fleet.dict_of_assets[asset_id].type,
+
                 "truth": {
-                    "pose": {"x": float(x), "y": float(y), "psi_rad": float(psi_rad)},
-                    "speed": {"u": float(u), "v": float(v), "r": float(r)},
-                    "motor_commands": {"Ul": float(Ul), "Ur": float(Ur)},
-                    "Thrust": {"Tl": float(Tl), "Tr": float(Tr)},
+                    "pose": {"x": x, "y": y, "psi_rad": psi},
+                    "speed": {"u": u, "v": v, "r": r},
+                    "motor_commands": {"Ul": float(s["Ul"]), "Ur": float(s["Ur"])},
+                    "Thrust": {"Tl": float(s["Tl"]), "Tr": float(s["Tr"])},
                 },
+
                 "belief": {
-                    "estimated_pose": estimated_pose,
-                    "estimated_speed": {"u_hat": float(u_hat), "v_hat": float(v_hat), "r_hat": float(r_hat)},
-                    "desired_speed": float(u_des),
-                    "desired_heading": float(psi_des),
+                    "estimated_pose": {"x": f(x_hat), "y": f(y_hat), "psi_rad": f(psi_hat)} if has_pose else None,
+                    "estimated_speed": {"u_hat": f(u_hat), "v_hat": f(v_hat), "r_hat": f(r_hat)},
+                    "desired_speed": f(u_des),
+                    "desired_heading": f(psi_des),
                     "ongoing_target": None if target is None
                                     else {"x": float(target[0]), "y": float(target[1])},
                     "path": [{"x": float(p[0]), "y": float(p[1])} for p in brain.waypoints],
                     "path_index": int(brain.wp_index),
                 },
+
+                "debug": {
+                    "kinematics": {
+                        "sog": sog,
+                        "beta": beta,
+                        "cog": float(((psi + beta)+np.pi)%(2*np.pi)-np.pi),
+                        "u_ratio": u / u_max,
+                    },
+                    "forces": {
+                        "propulsion": xyn(s["T_prop"]),
+                        "hydro": xyn(s["T_hydro"]),
+                        "coriolis": xyn(s["F_corio"]),
+                        "nu_dot": {"u_dot": float(s["nu_dot"][0]),
+                                "v_dot": float(s["nu_dot"][1]),
+                                "r_dot": float(s["nu_dot"][2])},
+                    },
+                    "actuators": {
+                        "cmd": {"Ul": float(s["Ul"]), "Ur": float(s["Ur"])},
+                        "thrust_cmd": {"Tl": float(s["Tl_cmd"]), "Tr": float(s["Tr_cmd"])},
+                        "thrust": {"Tl": float(s["Tl"]), "Tr": float(s["Tr"])},
+                        "cmd_saturated": bool(abs(s["Ul"]) >= 255 or abs(s["Ur"]) >= 255),
+                        "thrust_saturated": bool(max(s["Tl"], s["Tr"]) >= 0.99 * T_max),
+                    },
+                    "environment": {
+                        "clearance": float(self.terrain.distance(x, y)),
+                    },
+                    "errors": {
+                        "pos": float(np.hypot(x_hat - x, y_hat - y)) if has_pose else None,
+                        "psi": angle_err(psi_hat, psi),
+                        "u": None if u_hat is None else float(u_hat - u),
+                        "v": None if v_hat is None else float(v_hat - v),
+                        "r": None if r_hat is None else float(r_hat - r),
+                    },
+                    "control": {
+                        "u_err": None if u_des is None or u_hat is None else float(u_des - u_hat),
+                        "psi_err": angle_err(psi_des, psi_hat),
+                    },
+                },
             })
 
-        return {"k": float(self.clock.tick),
-                "time": float(self.clock.t),
-                "dt": float(self.clock.dt),
-                "assets": assets}
-
-    def record_trace(self):
-        for asset_id in sorted(self.fleet.bodies):
-            x, y, psi, u, v, r, Ul, Ur, Tl, Tr = self.fleet.bodies[asset_id].get_space_state()
-            self.trace.append((self.clock.tick, x, y, psi, u, v, r, Ul, Ur, Tl, Tr))
+        return {
+            "k": float(self.clock.tick),
+            "time": float(self.clock.t),
+            "dt": float(self.clock.dt),
+            "assets": assets,
+        }

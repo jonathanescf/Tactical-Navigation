@@ -75,7 +75,7 @@ class USV_Guidance:
 
         delta_heading = desired_heading - self.get_heading()
 
-        desired_speed = self.max_speed * max(0.25, 0.75 * np.cos(delta_heading))
+        desired_speed = self.max_speed * max(0.1, 0.5 * np.cos(delta_heading))
         return desired_speed
 
     def get_desired_heading(self, x_USV, y_USV, 

@@ -12,5 +12,8 @@ class clock:
         self.tick+=1
         self.t = self.tick * self.dt
 
+    def now(self):
+        return self.t
+
 
         

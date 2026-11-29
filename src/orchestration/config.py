@@ -13,15 +13,15 @@ METER_PER_DEG_LON = 111320.0 * np.cos(np.radians(LAT0))
 # ───────────── USV specs: inputs only ─────────────
 USV_inputs = {
     # general specs
-    "m": 1000,        # kg, loaded displacement
-    "length": 5,          # m
-    "width": 1.3,         # m
-    "u_max": 6,          # m/s (~97 km/h), performance target used to derive dq_u
+    "m": 200,        # kg, loaded displacement
+    "length": 2,          # m
+    "width": 0.5,         # m
+    "u_max": 10,          # m/s (~97 km/h), performance target used to derive dq_u. for debug, i put a smaller and slower usv.
 
     # propulsion
-    "T_max": 2000,        # N per motor, static thrust
-    "tau_motors": 1,      # s, motor modeled as first order wrt cmd
-    "prop_lever": 0.5,    # m, lever arm from center of gravity to each motor
+    "T_max": 5000,        # N per motor, static thrust
+    "tau_motors": 0.1,      # s, motor modeled as first order wrt cmd
+    "prop_lever": 0.25,    # m, lever arm from center of gravity to each motor
 
     # added mass, as a fraction of m and Iz
     "added_u_ratio": 0.10,
@@ -36,8 +36,8 @@ USV_inputs = {
     "dq_v": 2800,
 
     # yaw drag
-    "dl_r": 800,
-    "dq_r": 562,
+    "dl_r": 600, #800
+    "dq_r": 2000, #562
 }
 
 

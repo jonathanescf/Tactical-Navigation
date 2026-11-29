@@ -32,60 +32,72 @@ class simulator:
 
     def USV_physic_step(self, body, dt):
 
-        if body.terrain.distance(body.x, body.y) < 0:
-            print("WARNING: COLLISION WITH AN OBSTACLE")
-            return
+            with body.usv_lock:
+                if body.terrain.distance(body.x, body.y) < 0:
+                    print("WARNING: COLLISION WITH AN OBSTACLE")
+                    return
 
-        # Thrust matrix at each dt the new (Tl, Tr) from (Ul, Ur)
-        if body.Ul > 0:
-            Tl_cmd = self.T_max * body.Ul / 255
-        else: 
-            Tl_cmd = self.T_max/2 * body.Ul / 255
+                # Thrust matrix at each dt the new (Tl, Tr) from (Ul, Ur)
+                if body.Ul > 0:
+                    Tl_cmd = self.T_max * body.Ul / 255
+                else: 
+                    Tl_cmd = self.T_max/10 * body.Ul / 255
 
-        if body.Ur > 0:
-                    Tr_cmd = self.T_max * body.Ur / 255
-        else: 
-            Tr_cmd = self.T_max/2 * body.Ur / 255
-        body.Tl = body.Tl + (Tl_cmd - body.Tl) * dt / self.tau_motors
-        body.Tr = body.Tr + (Tr_cmd - body.Tr) * dt / self.tau_motors
-        
-        X_prop = body.Tl + body.Tr
-        Y_prop = 0
-        N_prop = self.prop_lever * (body.Tr - body.Tl)
-        
-        T_prop = np.array([X_prop,
-                           Y_prop,
-                           N_prop])
+                if body.Ur > 0:
+                            Tr_cmd = self.T_max * body.Ur / 255
+                else: 
+                    Tr_cmd = self.T_max/10 * body.Ur / 255
+                body.Tl = body.Tl + (Tl_cmd - body.Tl) * dt / self.tau_motors
+                body.Tr = body.Tr + (Tr_cmd - body.Tr) * dt / self.tau_motors
+                X_prop = body.Tl + body.Tr
+                Y_prop = 0
+                N_prop = self.prop_lever * (body.Tr - body.Tl)
+                T_prop = np.array([X_prop,
+                                Y_prop,
+                                N_prop])
 
-        # Drag matrix
-        X_hydro = - self.dl_u * body.u - self.dq_u * np.abs(body.u) * body.u
-        Y_hydro = - self.dl_v * body.v - self.dq_v * np.abs(body.v) * body.v
-        N_hydro = - self.dl_r * body.r - self.dq_r * np.abs(body.r) * body.r
+                # Drag matrix
+                X_hydro = - self.dl_u * body.u - self.dq_u * np.abs(body.u) * body.u
+                Y_hydro = - self.dl_v * body.v - self.dq_v * np.abs(body.v) * body.v
+                N_hydro = - self.dl_r * body.r - self.dq_r * np.abs(body.r) * body.r
 
-        T_hydro = np.array([X_hydro,
-                            Y_hydro,
-                            N_hydro])
+                T_hydro = np.array([X_hydro,
+                                    Y_hydro,
+                                    N_hydro])
 
-        # Coriolis matrix
-        C = np.array([[0                  , 0                  , - self.m_v * body.v],
-                      [0                  , 0                  , + self.m_u * body.u],
-                      [+ self.m_v * body.v, - self.m_u * body.u, 0                  ]])
+                # Coriolis matrix
+                C = np.array([[0                  , 0                  , - self.m_v * body.v],
+                            [0                  , 0                  , + self.m_u * body.u],
+                            [+ self.m_v * body.v, - self.m_u * body.u, 0                  ]])
 
-        # Bilan des forces exterieurs
-        T_tot = T_prop + T_hydro
+                
 
-        # updating nu using euler and Fossen formula in 3ddl config
-        nu_dot = self.M_inv @ (T_tot - C @ body.nu)
-        body.nu += nu_dot * dt
+                # Bilan des forces exterieurs
+                # T_tot = T_prop + T_hydro
+                F_corio = -(C @ body.nu)
 
-        # updating eta using euler and the cinematic relation between eta and nu
-        c, s = np.cos(body.psi_rad), np.sin(body.psi_rad)
-        Rot_mat = np.array([[c, -s, 0],
-                            [s, c, 0],
-                            [0, 0, 1]])
+                # updating nu using euler and Fossen formula in 3ddl config
+                nu_dot = self.M_inv @ (T_prop + T_hydro + F_corio)
+                body.nu += nu_dot * dt
 
-        eta_dot = Rot_mat @ body.nu
-        body.eta += eta_dot * dt
+                # updating eta using euler and the cinematic relation between eta and nu
+                c, s = np.cos(body.psi_rad), np.sin(body.psi_rad)
+                Rot_mat = np.array([[c, -s, 0],
+                                    [s, c, 0],
+                                    [0, 0, 1]])
+
+                eta_dot = Rot_mat @ body.nu
+                body.eta += eta_dot * dt
+
+                # Updating body attributes 
+                body.Tl_cmd, body.Tr_cmd = Tl_cmd, Tr_cmd
+                body.T_prop = T_prop
+                body.T_hydro = T_hydro
+                body.Corio = C
+                body.F_corio = F_corio
+                body.nu_dot = nu_dot
+                body.eta_dot = eta_dot
+
 
     def USV_obsolete_physic_step(self, body, dt:float): # old and too simple
         """
