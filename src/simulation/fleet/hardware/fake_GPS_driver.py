@@ -27,8 +27,7 @@ class fake_USV_gps():
         """
         this function simulates the reading of the GPS data in NMEA format. Returns the latitude and longitude in NMEA format. The bool depicts the quality of the message, which is always good in this simulation. The altitude is set to 0.0 for now.
         """
-        with self.USV_body.usv_lock:                          
-            x, y = self.USV_body.x, self.USV_body.y  
+        x, y = self.USV_body.x, self.USV_body.y  
 
         lat = LAT0 + y / METER_PER_DEG_LAT
         lon = LON0 + x / METER_PER_DEG_LON

@@ -13,9 +13,8 @@ from src.simulation.clock import clock
 
 class software:
     def __init__(self, specs, parameters, path_scenario, headless=False, max_ticks=None):
-        self.engine = engine(specs, parameters, path_scenario, publish = not headless)
+        self.engine = engine(specs, parameters, path_scenario)
         self.max_ticks = max_ticks
-        self.trace=[]
         self.software_running = True
 
         if headless:
@@ -24,7 +23,7 @@ class software:
             self.run_gui()
 
     def run_headless(self):
-        for i in range(self.max_ticks):
+        for _ in range(self.max_ticks):
             self.engine.step()
 
     def run_gui(self):
@@ -45,11 +44,11 @@ class software:
 
 
 class engine:
-    def __init__(self,specs,  parameters, path_scenario, publish = False): 
+    def __init__(self,specs,  parameters, path_scenario): 
         self.parameters = parameters  
         self.specs = specs 
         scenario = load_scenario(path_scenario)
-        self.publish = publish
+        self.trace = []
         self.latest_static_snapshot = None
         self.latest_dynamic_snapshot = None 
 
@@ -58,7 +57,7 @@ class engine:
         self.terrain = build_terrain(scenario)
         self.discrete_terrain = discrete_terrain(self.terrain, resolution = 0.25)
         self.mission = build_mission(scenario)
-        self.fleet = build_fleet(self.parameters, self.terrain)
+        self.fleet = build_fleet(self.parameters, self.specs, self.terrain, self.clock)
         self.supervisor = supervisor(self.clock,
                                      self.specs,
                                      self.discrete_terrain.occupancy_grid, 
@@ -69,8 +68,6 @@ class engine:
         self.simulator = simulator(self.fleet.bodies, 
                                    self.parameters)
 
-        self._last_rt = None #for debug
-
         #initalizes all attribuites at t=0
         self.prime()
 
@@ -78,19 +75,20 @@ class engine:
 
     def prime(self):
         self.fleet.update_sensor_step(0)
-        if self.publish:
-            self.latest_static_snapshot = self.static_snapshot()
-            self.latest_dynamic_snapshot = self.dynamic_snapshot() 
+        self.latest_static_snapshot = self.static_snapshot()
+        self.latest_dynamic_snapshot = self.dynamic_snapshot() 
 
     def step(self):
             self.fleet.update_sensor_step(self.clock.tick)
             self.supervisor.fulfill_mission_step()
             self.simulator.global_physic_step()
             self.clock.advance()
-            if self.publish:
-                self.latest_dynamic_snapshot = self.dynamic_snapshot() 
+            self.latest_dynamic_snapshot = self.dynamic_snapshot()
+            self.log() 
             
-     
+    def log(self):
+        self.trace.append(self.latest_dynamic_snapshot)
+        
     def static_snapshot(self, grid_n: int = 250) -> dict:
         # --- Terrain : SDF échantillonnée une seule fois ---
         x0, x1, y0, y1 = self.terrain.bounds

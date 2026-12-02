@@ -28,3 +28,15 @@ def vector_to_heading(vector:np.array)->float:
     Function to convert a vector to a heading in radians.
     """
     return np.arctan2(vector[1], vector[0])
+
+def Rot(theta: float) -> np.ndarray:
+    """
+    Rotation matrix around the z-axis.
+    
+    theta: angle in radians
+    """
+    return np.array([
+        [np.cos(theta), -np.sin(theta), 0],
+        [np.sin(theta),  np.cos(theta), 0],
+        [0,              0,             1]
+    ])

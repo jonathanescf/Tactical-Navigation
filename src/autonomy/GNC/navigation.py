@@ -99,7 +99,7 @@ class USV_Navigation:
             if dt <= 0:
                 return None
             else:
-                psi_dot = (psi2 - psi1) / dt
+                psi_dot = sawtooth(psi2 - psi1) / dt
                 self.r_hat = psi_dot
 
             

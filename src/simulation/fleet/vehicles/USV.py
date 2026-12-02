@@ -10,17 +10,11 @@ from src.autonomy.brain import USV_brain
 
 class USV_body:
     def __init__(self, x0:float = None, y0:float = None, psi_rad0:float = 0, 
-                 terrain=None):
+                 terrain=None, param=None):
 
-        self.usv_lock = threading.Lock()
-        self.max_speed = 25.8
         self.terrain = terrain
-
-        # TODO! retirer j ai pas compris pk claude a fait de la d
-
+        self.param = param
         
-
-
         self.init_USV_state(x0, y0, psi_rad0)
 
 
@@ -75,7 +69,6 @@ class USV_body:
         return self.eta[2] 
 
     def get_full_state(self) -> dict:
-        with self.usv_lock:
             return {
                 "eta": self.eta, "eta_dot": self.eta_dot, "nu": self.nu, "nu_dot": self.nu_dot,
                 "Ul": self.Ul, "Ur": self.Ur, "Tl": self.Tl, "Tr": self.Tr,
@@ -85,7 +78,6 @@ class USV_body:
             }
 
     def get_space_state(self):
-        with self.usv_lock:
             return self.x, self.y, self.psi_rad, self.u, self.v, self.r, self.Ul, self.Ur, self.Tl, self.Tr
             
             
