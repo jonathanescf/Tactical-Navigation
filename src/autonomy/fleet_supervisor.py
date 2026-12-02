@@ -10,8 +10,7 @@ class supervisor:
                                              occupancy_gridmap, 
                                              gridmap_precision, 
                                              gridmap_origin, 
-                                             low_res = 0.5, 
-                                             inflation_length = 2.5,
+                                             low_res = 0.5,
                                              decay_length = 5)
         self.clock = clock
         self.mission_info = mission_info

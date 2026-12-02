@@ -9,4 +9,9 @@ dependencies = [
     "numpy>=2.4.6",
     "opencv-python-headless>=5.1.0.95",
     "pyqt6>=6.12.1",
+    "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

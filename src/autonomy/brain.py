@@ -10,17 +10,18 @@ from src.autonomy.mission import USV_Mission
 
 
 class USV_brain(USV_Mission, USV_Guidance, USV_Navigation, USV_Control):
-    def __init__(self, ardu, gps, imu, max_speed): #no need to tell the type for dependancy purpose. 
+    def __init__(self, ardu, gps, imu, specs, clock): #no need to tell the type for dependancy purpose. 
                                                    # USV_brain just communicates with the objects given without knowing what they are
         
         USV_Mission.__init__(self) 
         USV_Guidance.__init__(self) 
         USV_Navigation.__init__(self)
-        USV_Control.__init__(self)
+        USV_Control.__init__(self, specs)
         self.ardu = ardu
         self.gps = gps
         self.imu = imu
-        self.max_speed = max_speed
+        self.clock = clock
+
         self.ongoing_target_state = None
         self.waypoints = []
         self.arrival_radius = None
@@ -28,6 +29,9 @@ class USV_brain(USV_Mission, USV_Guidance, USV_Navigation, USV_Control):
 
     def target_reached(self):
         self.wp_index += 1
+        if self.wp_index >= len(self.waypoints):
+            self.ongoing_target_state = None
+            self.ardu.send_arduino_cmd_motor(0, 0)
 
     def next_target(self):
         if self.wp_index >= len(self.waypoints):

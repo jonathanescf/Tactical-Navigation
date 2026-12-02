@@ -30,31 +30,20 @@ def build_mission(scenario_info:dict):
     mission_info["waypoints"] = [tuple(wpt) for wpt in mission_info["waypoints"]]
     return mission_info
 
-def build_fleet(parameters:dict, terrain):
+def build_fleet(parameters:dict, autonomy_specs:dict, terrain, clock):
     asset_dict = {}
 
     nb_of_usvs = parameters["nb_of_USVs"]
     for num in range(1, nb_of_usvs+1):
         id = "usv" + str(num)
         type = "USV"
-        body = USV_body(terrain = terrain) # here
+        body = USV_body(terrain = terrain, param=parameters["USV_specs"]) # here
         div_gnss = divisor(parameters["gnss_freq"], parameters["dt"])
         div_imu = divisor(parameters["imu_freq"], parameters["dt"])
         gnss, imu, motor = fake_USV_gps(USV_body=body, div=div_gnss, dt=parameters["dt"]), fake_USV_imu(USV_body=body, div = div_imu, dt=parameters["dt"]), fake_USV_ardu(USV_body=body)
-        brain = USV_brain(ardu=motor, gps=gnss, imu=imu, max_speed=body.max_speed)
+        brain = USV_brain(ardu=motor, gps=gnss, imu=imu, specs=autonomy_specs, clock=clock)
         usv = USV_system(id=id, type=type, usv_body=body, usv_brain=brain, usv_gnss=gnss, usv_imu=imu, usv_motor=motor)
         asset_dict[id] = usv
 
     return fleet(asset_dict)
 
-
-if __name__== "__main__":
-
-    path = "scenarios/obstacle_avoidance.toml"
-
-    scenario_info = load_scenario(path)
-
-    terrain = build_terrain(scenario_info)
-    mission_info = build_mission(scenario_info)
-
-    terrain.plot_terrain() #plot scenario a l avenir

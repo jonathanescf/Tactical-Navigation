@@ -6,17 +6,14 @@ LON0 = 2.3522
 METER_PER_DEG_LAT = 111320.0
 METER_PER_DEG_LON = 111320.0 * np.cos(np.radians(LAT0))
 
-###
-# The current config is a USV that rese;bles the specs of the Turkish USV Arida-M Counter-USV
-###
 
 # ───────────── USV specs: inputs only ─────────────
 USV_inputs = {
     # general specs
-    "m": 200,        # kg, loaded displacement
-    "length": 2,          # m
-    "width": 0.5,         # m
-    "u_max": 10,          # m/s (~97 km/h), performance target used to derive dq_u. for debug, i put a smaller and slower usv.
+    "m": 500,        # kg, loaded displacement
+    "length": 3,          # m
+    "width": 1.25,         # m
+    "u_max": 10,          # m/s
 
     # propulsion
     "T_max": 5000,        # N per motor, static thrust
@@ -36,8 +33,8 @@ USV_inputs = {
     "dq_v": 2800,
 
     # yaw drag
-    "dl_r": 600, #800
-    "dq_r": 2000, #562
+    "dl_r": 2000, #800
+    "dq_r": 1000, #562
 }
 
 
@@ -57,7 +54,7 @@ def derive_USV_specs(specs: dict) -> dict:
 
 parameters = {
     "render_fps": 24,
-    "dt": 0.001,
+    "dt": 0.01,
     "dx": 0.1,
     "dy": 0.1,
     "gnss_freq": 5, 
