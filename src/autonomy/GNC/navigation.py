@@ -76,17 +76,6 @@ class USV_Navigation:
                 self.u_hat = x_dot * np.cos(self.psi_hat) + y_dot * np.sin(self.psi_hat)
                 self.v_hat = - x_dot * np.sin(self.psi_hat) + y_dot * np.cos(self.psi_hat)
 
-        # updating r_hat
-        if len(self.timestamped_heading_buffer) >= 2:
-            t1, psi1 = self.timestamped_heading_buffer[-2]
-            t2, psi2 = self.timestamped_heading_buffer[-1]
-            dt = t2 -t1
-            if dt <= 0:
-                return None
-            else:
-                psi_dot = (psi2 - psi1) / dt
-                self.r_hat = psi_dot
-
     def update_rotationnal_speed(self)->float:
         """
         derivating position using the position buffer

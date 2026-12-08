@@ -16,52 +16,6 @@ class USV_Control:
         self.previous_nu_t_meas = 0.0
         self.previous_nu_err = np.zeros(3)
         self.integral_nu_err = np.zeros(3)
-    
-    def controller(self, u_real:float, psi_real_rad:float)->None: # obsolete
-        """
-        For each USV_physic_step, this function computes a command and comunnicates it to the motors using the input.
-        """
-
-        delta_u =  self.u_des - u_real
-        delta_psi_rad =  sawtooth(self.psi_des - psi_real_rad)
-
-
-        #TODO! Faire une vraie etude pour trouver les bons gains, le tatonnement ne suffit pas!!!
-        Kp_u = 20
-        Kp_psi  = 250
-
-        U_sum_feedforward = 150 * (self.u_des/self.u_max)
-
-        U_sum_feedback = Kp_u * (delta_u / self.u_max) # FeedBack: closing the loop using current USV state (Proportionnal)
-        U_diff_feedback = Kp_psi * (delta_psi_rad / np.pi) # FeedBack: closing the loop using current USV state (Proportionnal)
-
-        U_sum = U_sum_feedforward + U_sum_feedback
-        U_diff = U_diff_feedback
-
-        U_diff = np.clip(U_diff, -255, 255)
-        U_sum = np.clip(U_sum, - (255 - U_diff), (255 - U_diff))
-
-        Ul  = U_sum - U_diff
-        Ur  = U_sum + U_diff
-        # Ul, Ur = self.debug_function(Ul, Ur)
-        return Ul, Ur
-
-
-    def debug_function(self, Ul, Ur):
-        try :
-            if self.debug_init == True:
-                pass
-        except:
-            self.debug_init = False
-
-        if not self.debug_init: 
-             self.t0 = time()
-             self.debug_init = True
-        if (time() - self.t0)> 5:
-            return Ul, Ur
-        if (time() - self.t0)> 0:
-            return 255, 255
-        return Ul, Ur
 
 
     def cinematic_pid_controller(self, eta_hat, eta_des):
@@ -72,7 +26,7 @@ class USV_Control:
                             eta_des[1] - eta_hat[1], 
                             sawtooth(eta_des[2] - eta_hat[2])])
 
-        Kp = np.diag([1, 1, 10])
+        Kp = np.diag([1, 1, 1])
         Ki = np.diag([0.1, 0.1, 0.1])
         Kd = np.diag([0.5, 0.5, 5])
 
@@ -97,9 +51,9 @@ class USV_Control:
         """
         nu_err = nu_des - nu_hat
 
-        Kp = np.diag([1, 1, 100])
+        Kp = np.diag([100, 1, 1000])
         Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 500])
+        Kd = np.diag([0.5, 0.5, 0.5])
 
         dt = self.clock.now() - self.previous_nu_t_meas
         if dt <= 0:
@@ -126,7 +80,7 @@ class USV_Control:
 
         # Allocation matrix
         B = np.array([[1, 1],
-                      [-1, 1],
+                      [0, 0],
                       [-self.prop_lever, self.prop_lever]])
 
         # Compute the thrust commands
@@ -144,8 +98,15 @@ class USV_Control:
         T_prop_des = self.dynamic_pid_controller(nu_hat, nu_des)
         Tl_cmd, Tr_cmd = self.control_allocation(T_prop_des)
 
-        Ul = Tl_cmd * self.T_max / 255
-        Ur = Tr_cmd * self.T_max / 255
+        if Tl_cmd >= 0:
+            Ul = Tl_cmd * 255 / self.T_max
+        else:
+            Ul = 5 *Tl_cmd * 255 / self.T_max # negative thrust means more power from motor beccause less efficient bckward
+
+        if Tr_cmd >= 0:
+            Ur = Tr_cmd * 255 / self.T_max
+        else:
+            Ur = 5 *Tr_cmd * 255 / self.T_max # negative thrust means more power from motor beccause less efficient bckward
 
         return Ul, Ur
 

@@ -18,6 +18,8 @@ def USV_physic_step(body, dt, p):
     eta_dot, nu_dot, T_prop, T_hydro, F_corio = dynamics(body.eta, body.nu, body.Tl, body.Tr, p)
 
     # Update state
+    body.Tl_cmd = Tl_cmd
+    body.Tr_cmd = Tr_cmd
     body.eta += eta_dot * dt
     body.nu += nu_dot * dt
     body.eta_dot = eta_dot
@@ -33,12 +35,12 @@ def thrust_cmd(Ul, Ur, p):
     if Ul > 0:
         Tl_cmd = p["T_max"] * Ul / 255
     else: 
-        Tl_cmd = p["T_max"]/10 * Ul / 255
+        Tl_cmd = p["T_max"]/5 * Ul / 255
 
     if Ur > 0:
         Tr_cmd = p["T_max"] * Ur / 255
     else: 
-        Tr_cmd = p["T_max"]/10 * Ur / 255
+        Tr_cmd = p["T_max"]/5 * Ur / 255
 
     return Tl_cmd, Tr_cmd
 
