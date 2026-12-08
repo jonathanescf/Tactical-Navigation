@@ -9,14 +9,29 @@ class USV_Control:
         self.T_max = specs["T_max"]
         self.prop_lever = specs["prop_lever"]
 
-        self.previous_eta_t_meas = 0.0
-        self.previous_eta_err = np.zeros(3)
+        # Cinematic PID controller variables
+        self.previous_xy_t_meas = None
+        self.previous_xy_err = np.zeros(2)
+        self.derivative_xy_err = np.zeros(2)
+
+        self.previous_psi_t_meas = None
+        self.previous_psi_err = 0.0
+        self.derivative_psi_err = 0.0
+
+        self.previous_eta_t = 0.0
         self.integral_eta_err = np.zeros(3)
 
-        self.previous_nu_t_meas = 0.0
-        self.previous_nu_err = np.zeros(3)
-        self.integral_nu_err = np.zeros(3)
+        # Dynamic PID controller variables
+        self.previous_uv_t_meas = None
+        self.previous_uv_err = np.zeros(2)
+        self.derivative_uv_err = np.zeros(2)
 
+        self.previous_r_t_meas = None
+        self.previous_r_err = 0.0
+        self.derivative_r_err = 0.0
+
+        self.previous_nu_t = 0.0
+        self.integral_nu_err = np.zeros(3)
 
     def cinematic_pid_controller(self, eta_hat, eta_des):
         """
@@ -26,22 +41,47 @@ class USV_Control:
                             eta_des[1] - eta_hat[1], 
                             sawtooth(eta_des[2] - eta_hat[2])])
 
-        Kp = np.diag([1, 1, 1])
+        Kp = np.diag([3, 1, 1])
         Ki = np.diag([0.1, 0.1, 0.1])
         Kd = np.diag([0.5, 0.5, 5])
 
-        dt = self.clock.now() - self.previous_eta_t_meas
-        if dt <= 0:
-            return np.zeros(3)
-        else:
-            self.integral_eta_err += eta_err * dt
-            self.derivative_eta_err = (eta_err - self.previous_eta_err) / dt
-        
-        self.previous_eta_t_meas += dt
-        self.previous_eta_err = eta_err
+        # derivative of x, y: only on a new GPS meassurement
+        last_t_gps_meas = self.t_gps_meas
+        if self.previous_xy_t_meas is None:
+            self.previous_xy_t_meas = last_t_gps_meas
+            self.previous_xy_err = eta_err[0:2]
+        elif last_t_gps_meas > self.previous_xy_t_meas:
+            dt = last_t_gps_meas - self.previous_xy_t_meas
+            self.derivative_xy_err = (eta_err[0:2] - self.previous_xy_err) / dt
+            self.previous_xy_t_meas = last_t_gps_meas
+            self.previous_xy_err = eta_err[0:2]
+
+        #derivative of psi: only on a new IMU meassurement
+        last_t_imu_meas = self.t_imu_meas
+        if self.previous_psi_t_meas is None:
+            self.previous_psi_t_meas = last_t_imu_meas
+            self.previous_psi_err = eta_err[2]
+        elif last_t_imu_meas > self.previous_psi_t_meas:
+            dt = last_t_imu_meas - self.previous_psi_t_meas
+            self.derivative_psi_err = (sawtooth(eta_err[2] - self.previous_psi_err)) / dt
+            self.previous_psi_t_meas = last_t_imu_meas
+            self.previous_psi_err = eta_err[2]
+
+        # On every tick
+        dt = self.clock.now() - self.previous_eta_t
+        self.integral_eta_err = np.clip(self.integral_eta_err + eta_err * dt, -1000, 1000)
+        self.derivative_eta_err = np.array([self.derivative_xy_err[0], 
+                                                self.derivative_xy_err[1], 
+                                                self.derivative_psi_err])
+        self.previous_eta_t += dt
 
         eta_dot_des = Kp @ eta_err + Ki @ self.integral_eta_err + Kd @ self.derivative_eta_err
         nu_des = Rot(eta_hat[2]).T @ eta_dot_des
+
+
+        # clipping value to match the current boat capabilities
+        nu_des[0] = max(0, nu_des[0]) # u cannot be negative
+        nu_des[1] = 0 # v cannot be negative
         
         return nu_des
 
@@ -55,15 +95,35 @@ class USV_Control:
         Ki = np.diag([0.1, 0.1, 0.1])
         Kd = np.diag([0.5, 0.5, 0.5])
 
-        dt = self.clock.now() - self.previous_nu_t_meas
-        if dt <= 0:
-            return np.zeros(3)
-        else:
-            self.integral_nu_err += nu_err * dt
-            self.derivative_nu_err = (nu_err - self.previous_nu_err) / dt
+        # derivative of u, v: only on a new GPS measurement
+        last_t_gps_meas = self.t_gps_meas
+        if self.previous_uv_t_meas is None:
+            self.previous_uv_t_meas = last_t_gps_meas
+            self.previous_uv_err = nu_err[0:2]
+        elif last_t_gps_meas > self.previous_uv_t_meas:
+            dt = last_t_gps_meas - self.previous_uv_t_meas
+            self.derivative_uv_err = (nu_err[0:2] - self.previous_uv_err) / dt
+            self.previous_uv_t_meas = last_t_gps_meas
+            self.previous_uv_err = nu_err[0:2]
 
-        self.previous_nu_t_meas += dt
-        self.previous_nu_err = nu_err
+        # derivative of r: only on a new IMU measurement
+        last_t_imu_meas = self.t_imu_meas
+        if self.previous_r_t_meas is None:
+            self.previous_r_t_meas = last_t_imu_meas
+            self.previous_r_err = nu_err[2]
+        elif last_t_imu_meas > self.previous_r_t_meas:
+            dt = last_t_imu_meas - self.previous_r_t_meas
+            self.derivative_r_err = (nu_err[2] - self.previous_r_err) / dt
+            self.previous_r_t_meas = last_t_imu_meas
+            self.previous_r_err = nu_err[2]
+
+        # On every tick
+        dt = self.clock.now() - self.previous_nu_t
+        self.integral_nu_err = np.clip(self.integral_nu_err + nu_err * dt, -1000, 1000)
+        self.derivative_nu_err = np.array([self.derivative_uv_err[0],
+                                        self.derivative_uv_err[1],
+                                        self.derivative_r_err])
+        self.previous_nu_t += dt
 
         T_prop_des = Kp @ nu_err + Ki @ self.integral_nu_err + Kd @ self.derivative_nu_err
 
