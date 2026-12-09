@@ -1,14 +1,19 @@
 SHORT TERM TODOLIST:
 
 0. reglage des incoherences et bugs, retrait du code mort
-1. Reglage des dependances
+1. Reglage des dependances (separation package multi uv)
 2. refactorisation de ce qu foncitonne
 3. test de ce qui fonctionne
 4. nouvelle physique coherente si pas deja fait
 5. implementer le controleur pour la nouvelle physique (je reve mdrrr j ai trop de trucs a faire avant ca ...)
 6. README premiere version 
-7. A star qui s update et local guidance algo
 
+
+UNORDER SHORT TERM:
+- Theta* pour moins de wpts avec un LOS sur les lignes.
+- FSM
+- Meilleur organisation des missions
+- Le courant marin?
 
 IDEAS LIST:
 

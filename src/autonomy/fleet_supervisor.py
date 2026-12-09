@@ -25,6 +25,7 @@ class supervisor:
         start_ind = self.processed_world.get_ind_from_coord(x_asset, y_asset)
         goal_ind =  self.processed_world.get_ind_from_coord(*wp_goal)
         path = A_star(self.processed_world.coord_gridmap, self.processed_world.cost_gridmap, start_ind, goal_ind)
+        # path = AWJ_Theta_star(self.processed_world.coord_gridmap, self.processed_world.cost_gridmap, start_ind, goal_ind)
         if path is not None:
             smoothed_path = smooth_path_with_hermite_spline(path, wp_min_dist=0.5)
             return smoothed_path + [wp_goal] # couldnt fin why smoothed path doesnt include the last wp automatically
@@ -73,11 +74,3 @@ class supervisor:
             if (self.clock.now() - self.asset_plan_timestamp) > self.global_plan_refresh_period:
                 self.asset_init = False
         return
-
-                    
-
-            
-            
-
-
-    

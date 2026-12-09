@@ -10,31 +10,31 @@ METER_PER_DEG_LON = 111320.0 * np.cos(np.radians(LAT0))
 # ───────────── USV specs: inputs only ─────────────
 USV_inputs = {
     # general specs
-    "m": 500,        # kg, loaded displacement
-    "length": 3,          # m
-    "width": 1.25,         # m
-    "u_max": 10,          # m/s
+    "m": 625,             # kg
+    "length": 5,          # m  (Fn = 2.14 à 15 m/s)
+    "width": 1.4,         # m  (L/B = 3.6)
+    "u_max": 15,          # m/s
 
     # propulsion
-    "T_max": 4000,        # N per motor, static thrust
-    "tau_motors": 0.25,      # s, motor modeled as first order wrt cmd
-    "prop_lever": 0.6,    # m, lever arm from center of gravity to each motor
+    "T_max": 1000,         # N/moteur -> 2*T_max = 1000 N ≈ résistance à 15 m/s
+    "tau_motors": 0.25,   # s, moteurs plus petits donc plus réactifs
+    "prop_lever": 0.55,   # m (< B/2 = 0.7)
 
-    # added mass, as a fraction of m and Iz
-    "added_u_ratio": 0.10,
-    "added_v_ratio": 0.80,
-    "added_r_ratio": 1.00,
+    # masses ajoutées
+    "added_u_ratio": 0.05,
+    "added_v_ratio": 0.60,
+    "added_r_ratio": 0.80,
 
-    # surge drag (dq_u is derived below)
-    "dl_u": 30,           # N·s/m
+    # surge
+    "dl_u": 10,           # N·s/m (≈ 15 % de la traînée à u_max)
 
-    # sway drag
-    "dl_v": 1000,
-    "dq_v": 2800,
+    # sway (strip theory, tirant d'eau effectif ≈ 0.15 m)
+    "dl_v": 310,
+    "dq_v": 425,
 
-    # yaw drag
-    "dl_r": 2000, #800
-    "dq_r": 1000, #562
+    # yaw : dl_v·L²/12 et dq_v·L³/32
+    "dl_r": 646,
+    "dq_r": 1660,
 }
 
 

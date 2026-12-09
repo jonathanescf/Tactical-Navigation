@@ -79,11 +79,11 @@ def dynamics(eta, nu, Tl, Tr, p):
                         [np.sin(eta[2]),  np.cos(eta[2]), 0],
                         [0,               0,              1]]) @ nu
 
-    nu_dot = M_inv @ (T_prop + T_hydro + F_corio)
-
+    nu_dot = M_inv @ (T_prop + T_hydro) #TODO! add back he F_corio with the right sign
+    print("WARNING: CORIOLIS FORCE NOT IMPLEMENTED IN DYNAMICS")
     return eta_dot, nu_dot, T_prop, T_hydro, F_corio
 
-def USV_obsolete_physic_step(body, dt:float): # old and too simple
+def USV__physic_step_wo_dynamic(body, dt:float): 
         """
         Used to update the USV state using physics equations.
         K and L are arbitrary, further research should be conducted to make the physics more realistic

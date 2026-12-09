@@ -8,6 +8,7 @@ class USV_Control:
         self.u_max = specs["u_max"]
         self.T_max = specs["T_max"]
         self.prop_lever = specs["prop_lever"]
+        self.last_t_reset = 0.0
 
         # Cinematic PID controller variables
         self.previous_xy_t_meas = None
@@ -41,9 +42,9 @@ class USV_Control:
                             eta_des[1] - eta_hat[1], 
                             sawtooth(eta_des[2] - eta_hat[2])])
 
-        Kp = np.diag([3, 1, 1])
+        Kp = np.diag([5, 1, 10])
         Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 5])
+        Kd = np.diag([0.5, 0.5, 0.5])
 
         # derivative of x, y: only on a new GPS meassurement
         last_t_gps_meas = self.t_gps_meas
@@ -91,9 +92,9 @@ class USV_Control:
         """
         nu_err = nu_des - nu_hat
 
-        Kp = np.diag([100, 1, 1000])
+        Kp = np.diag([10, 1, 100])
         Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 0.5])
+        Kd = np.diag([0.5, 0.5, 5])
 
         # derivative of u, v: only on a new GPS measurement
         last_t_gps_meas = self.t_gps_meas
@@ -154,6 +155,11 @@ class USV_Control:
         """
         Computes the control input using a PID controller.
         """
+
+        if self.clock.now() - self.last_t_reset > 15:
+            self.reset_params()
+            self.last_t_reset = self.clock.now()
+
         nu_des = self.cinematic_pid_controller(eta_hat, eta_des)
         T_prop_des = self.dynamic_pid_controller(nu_hat, nu_des)
         Tl_cmd, Tr_cmd = self.control_allocation(T_prop_des)
@@ -170,9 +176,26 @@ class USV_Control:
 
         return Ul, Ur
 
+    def reset_params(self):
+        self.previous_xy_t_meas = None
+        self.previous_xy_err = np.zeros(2)
+        self.derivative_xy_err = np.zeros(2)
 
+        self.previous_psi_t_meas = None
+        self.previous_psi_err = 0.0
+        self.derivative_psi_err = 0.0
 
+        self.previous_eta_t = 0.0
+        self.integral_eta_err = np.zeros(3)
 
+        self.previous_uv_t_meas = None
+        self.previous_uv_err = np.zeros(2)
+        self.derivative_uv_err = np.zeros(2)
 
+        self.previous_r_t_meas = None
+        self.previous_r_err = 0.0
+        self.derivative_r_err = 0.0
 
+        self.previous_nu_t = 0.0
+        self.integral_nu_err = np.zeros(3)
 

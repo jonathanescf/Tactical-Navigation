@@ -5,7 +5,6 @@ from src.orchestration.specs_for_autonomy import specs
 path_a_star_scenario = "scenarios/a_star.toml"
 path_a_star_complex_scenario = "scenarios/a_star_complex.toml"
 path_direct_waypoints_scenario = "scenarios/direct_waypoints.toml"
-path_obstacle_avoidance_scenario = "scenarios/obstacle_avoidance.toml"
 
 
 def main():

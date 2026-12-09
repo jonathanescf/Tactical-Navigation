@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import matplotlib.pyplot as plt
 
-class process_world: #TODO! finish
+class process_world: 
     def __init__(self, 
                  specs,
                  discret_terrain_occupancy_grid, 
@@ -20,7 +20,6 @@ class process_world: #TODO! finish
         self.coord_gridmap = self.build_coord_gridmap()
         self.cost_gridmap = self.build_cost_gridmap(specs["length"]/2, decay_length)
 
-    #TODO! understand the functions !!!!!!!!!!
     def build_occupancy_gridmap(self):
 
         factor = round(self.low_res / self.discrete_terrain_res)
