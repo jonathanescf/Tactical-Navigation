@@ -81,8 +81,6 @@ class USV_Control:
 
 
         # clipping value to match the current boat capabilities
-        nu_des[0] = max(0, nu_des[0]) # u cannot be negative
-        nu_des[1] = 0 # v cannot be negative
         
         return nu_des
 
@@ -146,10 +144,15 @@ class USV_Control:
 
         # Compute the thrust commands
         T_cmd = np.linalg.pinv(B) @ np.array([X_prop_des, Y_prop_des, N_prop_des])  #Moore penrose pseudo-inverse of B to solve for T_cmd is (B_t * B)^-1 * B_t 
-        Tl_cmd = np.clip(T_cmd[0], -self.T_max, self.T_max)
-        Tr_cmd = np.clip(T_cmd[1], -self.T_max, self.T_max)
 
-        return Tl_cmd, Tr_cmd
+        Tl_cmd = np.clip(T_cmd[2], -self.T_max, self.T_max)
+        Tr_cmd = np.clip(T_cmd[3], -self.T_max, self.T_max)
+        δl_cmd = np.clip(T_cmd[4], -self.delta_max, self.delta_max)
+        δr_cmd = np.clip(T_cmd[5], -self.delta_max, self.delta_max)
+        βl_cmd = np.clip(T_cmd[6], -self.beta_max, self.beta_max)
+        βr_cmd = np.clip(T_cmd[7], -self.beta_max, self.beta_max)
+
+        return Tl_cmd, Tr_cmd, δl_cmd, δr_cmd, βl_cmd, βr_cmd
 
     def motion_control(self, eta_hat, nu_hat, eta_des):
         """
@@ -162,19 +165,9 @@ class USV_Control:
 
         nu_des = self.cinematic_pid_controller(eta_hat, eta_des)
         T_prop_des = self.dynamic_pid_controller(nu_hat, nu_des)
-        Tl_cmd, Tr_cmd = self.control_allocation(T_prop_des)
+        Tl_cmd, Tr_cmd, δl_cmd, δr_cmd, βl_cmd, βr_cmd = self.control_allocation(T_prop_des)
 
-        if Tl_cmd >= 0:
-            Ul = Tl_cmd * 255 / self.T_max
-        else:
-            Ul = 5 *Tl_cmd * 255 / self.T_max # negative thrust means more power from motor beccause less efficient bckward
-
-        if Tr_cmd >= 0:
-            Ur = Tr_cmd * 255 / self.T_max
-        else:
-            Ur = 5 *Tr_cmd * 255 / self.T_max # negative thrust means more power from motor beccause less efficient bckward
-
-        return Ul, Ur
+        return Tl_cmd, Tr_cmd
 
     def reset_params(self):
         self.previous_xy_t_meas = None
