@@ -1,5 +1,5 @@
 import numpy as np
-from src.simulation.physics.USV_dynamics import USV_physic_step, USV_obsolete_physic_step
+from src.simulation.physics.USV_dynamics import USV_physic_step, USV__physic_step_wo_dynamic
 
 
 class simulator:
@@ -10,5 +10,5 @@ class simulator:
 
     def global_physic_step(self):
         for body in self.bodies.values():
-            # USV_obsolete_physic_step(body, self.parameters["dt"])
+            # USV__physic_step_wo_dynamic(body, self.parameters["dt"])
             USV_physic_step(body, self.parameters["dt"], self.parameters["USV_specs"])

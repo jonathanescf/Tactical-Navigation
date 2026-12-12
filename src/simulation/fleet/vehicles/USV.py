@@ -21,8 +21,8 @@ class USV_body:
     def init_USV_state(self, x0, y0, psi_rad0):
     
         self.Ul, self.Ur = 0, 0
-        self.Tl, self. Tr = 0, 0
-        self.Tl_cmd, self.Tr_cmd = 0, 0
+        self.T, self.alpha = 0, 0
+        self.T_cmd, self.alpha_cmd = 0, 0
         self.T_prop = np.zeros(3)
         self.T_hydro = np.zeros(3)
         self.F_corio = np.zeros(3)
@@ -71,8 +71,8 @@ class USV_body:
     def get_full_state(self) -> dict:
             return {
                 "eta": self.eta, "eta_dot": self.eta_dot, "nu": self.nu, "nu_dot": self.nu_dot,
-                "Ul": self.Ul, "Ur": self.Ur, "Tl": self.Tl, "Tr": self.Tr,
-                "Tl_cmd": self.Tl_cmd, "Tr_cmd": self.Tr_cmd,
+                "Ul": self.Ul, "Ur": self.Ur, "T": self.T, "alpha": self.alpha,
+                "T_cmd": self.T_cmd, "alpha_cmd": self.alpha_cmd,
                 "T_prop": self.T_prop, "T_hydro": self.T_hydro,
                 "F_corio": self.F_corio
             }

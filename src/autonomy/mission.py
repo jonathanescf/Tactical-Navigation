@@ -28,9 +28,6 @@ class USV_Mission():
         x_USV, y_USV, psi_USV, u_USV, v_USV, r_USV = nav_state
         x_waypoint, y_waypoint = waypoint_state
 
-
-        self.u_des = self.get_desired_speed(x_USV = x_USV, y_USV = y_USV, 
-                                               x_target = x_waypoint, y_target = y_waypoint)
         
         self.psi_des = self.get_desired_heading(x_USV = x_USV, y_USV = y_USV, 
                                                    x_target = x_waypoint, y_target = y_waypoint)
@@ -39,14 +36,14 @@ class USV_Mission():
         eta_hat = np.array([self.x_hat, self.y_hat, self.psi_hat])
         nu_hat = np.array([self.u_hat, self.v_hat, self.r_hat])
         eta_des = np.array([x_waypoint, y_waypoint, self.psi_des])
-        Ul, Ur = self.motion_control(eta_hat, nu_hat, eta_des)
+        T_cmd, alpha_cmd = self.motion_control(eta_hat, nu_hat, eta_des)
 
         distance_to_waypoint = np.sqrt((x_waypoint - x_USV)**2 + (y_waypoint - y_USV)**2)
 
         if distance_to_waypoint > interception_accuracy:
-            return Ul, Ur, False
+            return T_cmd, alpha_cmd, False
         else:
-            return Ul, Ur, True
+            return T_cmd, alpha_cmd, True
 
 
 

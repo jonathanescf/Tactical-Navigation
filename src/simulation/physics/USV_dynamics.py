@@ -9,13 +9,12 @@ def USV_physic_step(body, dt, p):
         print("WARNING: COLLISION WITH AN OBSTACLE")
         return
 
-    # Thrust matrix at each dt the new (Tl, Tr) from (Ul, Ur)
-    Tl_cmd, Tr_cmd = thrust_cmd(body.Ul, body.Ur, p)
-    body.Tl = body.Tl + (Tl_cmd - body.Tl) * dt / p["tau_motors"]
-    body.Tr = body.Tr + (Tr_cmd - body.Tr) * dt / p["tau_motors"]
+    # Thrust matrix at each dt 
+    body.T = body.T + (body.T_cmd - body.T) * dt / p["tau_motors"]
+    body.alpha = body.alpha + (body.alpha_cmd - body.alpha) * dt / p["tau_steering"]
 
     # Dynamics equations
-    eta_dot, nu_dot, T_prop, T_hydro, F_corio = dynamics(body.eta, body.nu, body.Tl, body.Tr, p)
+    eta_dot, nu_dot, T_prop, T_hydro, F_corio = dynamics(body.eta, body.nu, body.T, body.alpha, p)
 
     # Update state
     body.eta += eta_dot * dt
@@ -26,30 +25,14 @@ def USV_physic_step(body, dt, p):
     body.T_hydro = T_hydro
     body.F_corio = F_corio
 
-def thrust_cmd(Ul, Ur, p):
-    """
-    Computes the thrust command from the motor command and the USV parameters.
-    """
-    if Ul > 0:
-        Tl_cmd = p["T_max"] * Ul / 255
-    else: 
-        Tl_cmd = p["T_max"]/10 * Ul / 255
-
-    if Ur > 0:
-        Tr_cmd = p["T_max"] * Ur / 255
-    else: 
-        Tr_cmd = p["T_max"]/10 * Ur / 255
-
-    return Tl_cmd, Tr_cmd
-
-def dynamics(eta, nu, Tl, Tr, p):
+def dynamics(eta, nu, T, alpha, p):
     """
     Computes the dynamics of the USV.
     """
     # Thrust matrix
-    X_prop = Tl + Tr
-    Y_prop = 0
-    N_prop = p["prop_lever"] * (Tr - Tl)
+    X_prop = T * np.cos(alpha)
+    Y_prop = T * np.sin(alpha)
+    N_prop = - p["prop_lever"] * T * np.sin(alpha)
     T_prop = np.array([X_prop,
                        Y_prop,
                        N_prop])
@@ -77,11 +60,11 @@ def dynamics(eta, nu, Tl, Tr, p):
                         [np.sin(eta[2]),  np.cos(eta[2]), 0],
                         [0,               0,              1]]) @ nu
 
-    nu_dot = M_inv @ (T_prop + T_hydro + F_corio)
-
+    nu_dot = M_inv @ (T_prop + T_hydro) #TODO! add back he F_corio with the right sign
+    print("WARNING: CORIOLIS FORCE NOT IMPLEMENTED IN DYNAMICS")
     return eta_dot, nu_dot, T_prop, T_hydro, F_corio
 
-def USV_obsolete_physic_step(body, dt:float): # old and too simple
+def USV__physic_step_wo_dynamic(body, dt:float): 
         """
         Used to update the USV state using physics equations.
         K and L are arbitrary, further research should be conducted to make the physics more realistic

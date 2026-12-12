@@ -19,15 +19,8 @@ class USV_Guidance:
         return desired_heading
 
 
-    def get_desired_speed(self, x_USV:float, y_USV:float, 
-                               x_target:float, y_target:float):
-        vector = np.array([x_target - x_USV, y_target - y_USV])
-        desired_heading = vector_to_heading(vector)
-
-        delta_heading = desired_heading - self.get_heading()
-
-        desired_speed = 0.75 *self.u_max 
-        return desired_speed
+    def adapt(self, nu_des):
+        return nu_des
 
     def get_desired_heading(self, x_USV, y_USV, 
                                   x_target, y_target):
