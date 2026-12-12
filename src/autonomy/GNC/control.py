@@ -42,9 +42,9 @@ class USV_Control:
                             eta_des[1] - eta_hat[1], 
                             sawtooth(eta_des[2] - eta_hat[2])])
 
-        Kp = np.diag([5, 1, 10])
+        Kp = np.diag([5, 1, 200])
         Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 0.5])
+        Kd = np.diag([0.5, 0.5, 50])
 
         # derivative of x, y: only on a new GPS meassurement
         last_t_gps_meas = self.t_gps_meas
@@ -78,11 +78,8 @@ class USV_Control:
 
         eta_dot_des = Kp @ eta_err + Ki @ self.integral_eta_err + Kd @ self.derivative_eta_err
         nu_des = Rot(eta_hat[2]).T @ eta_dot_des
-
-
-        # clipping value to match the current boat capabilities
-        nu_des[0] = max(0, nu_des[0]) # u cannot be negative
-        nu_des[1] = 0 # v cannot be negative
+        
+        nu_des = self.adapt(nu_des)
         
         return nu_des
 
@@ -94,7 +91,7 @@ class USV_Control:
 
         Kp = np.diag([10, 1, 100])
         Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 5])
+        Kd = np.diag([0.5, 0.5, 25])
 
         # derivative of u, v: only on a new GPS measurement
         last_t_gps_meas = self.t_gps_meas
@@ -146,6 +143,10 @@ class USV_Control:
 
         # Compute the thrust commands
         T_cmd = np.linalg.pinv(B) @ np.array([X_prop_des, Y_prop_des, N_prop_des])  #Moore penrose pseudo-inverse of B to solve for T_cmd is (B_t * B)^-1 * B_t 
+        
+        T_cmd -= max(np.max(T_cmd) - self.T_max, 0.0)
+        T_cmd += max(-self.T_max - np.min(T_cmd), 0.0)
+        
         Tl_cmd = np.clip(T_cmd[0], -self.T_max, self.T_max)
         Tr_cmd = np.clip(T_cmd[1], -self.T_max, self.T_max)
 
@@ -185,7 +186,7 @@ class USV_Control:
         self.previous_psi_err = 0.0
         self.derivative_psi_err = 0.0
 
-        self.previous_eta_t = 0.0
+        self.previous_eta_t = self.clock.now()
         self.integral_eta_err = np.zeros(3)
 
         self.previous_uv_t_meas = None
@@ -196,6 +197,6 @@ class USV_Control:
         self.previous_r_err = 0.0
         self.derivative_r_err = 0.0
 
-        self.previous_nu_t = 0.0
+        self.previous_nu_t = self.clock.now()
         self.integral_nu_err = np.zeros(3)
 

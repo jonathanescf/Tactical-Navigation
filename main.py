@@ -8,7 +8,7 @@ path_direct_waypoints_scenario = "scenarios/direct_waypoints.toml"
 
 
 def main():
-    path_scenario = path_a_star_scenario
+    path_scenario = path_a_star_complex_scenario
     tactical_nav = software(specs, parameters, path_scenario)
 
 

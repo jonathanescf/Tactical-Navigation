@@ -10,15 +10,15 @@ METER_PER_DEG_LON = 111320.0 * np.cos(np.radians(LAT0))
 # ───────────── USV specs: inputs only ─────────────
 USV_inputs = {
     # general specs
-    "m": 625,             # kg
-    "length": 5,          # m  (Fn = 2.14 à 15 m/s)
-    "width": 1.4,         # m  (L/B = 3.6)
-    "u_max": 15,          # m/s
+    "m": 500,             # kg
+    "length": 4,          # m  (Fn = 2.14 à 15 m/s)
+    "width": 1.5,         # m  (L/B = 3.6)
+    "u_max": 10,          # m/s
 
     # propulsion
     "T_max": 1000,         # N/moteur -> 2*T_max = 1000 N ≈ résistance à 15 m/s
     "tau_motors": 0.25,   # s, moteurs plus petits donc plus réactifs
-    "prop_lever": 0.55,   # m (< B/2 = 0.7)
+    "prop_lever": 0.75,   # m (< B/2 = 0.7)
 
     # masses ajoutées
     "added_u_ratio": 0.05,

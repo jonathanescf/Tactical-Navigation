@@ -28,9 +28,6 @@ class USV_Mission():
         x_USV, y_USV, psi_USV, u_USV, v_USV, r_USV = nav_state
         x_waypoint, y_waypoint = waypoint_state
 
-
-        self.u_des = self.get_desired_speed(x_USV = x_USV, y_USV = y_USV, 
-                                               x_target = x_waypoint, y_target = y_waypoint)
         
         self.psi_des = self.get_desired_heading(x_USV = x_USV, y_USV = y_USV, 
                                                    x_target = x_waypoint, y_target = y_waypoint)

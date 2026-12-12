@@ -48,8 +48,6 @@ class supervisor:
                 asset.brain_step()
 
 
-
-
         if self.mission_info["type"] == "a_star":
 
             asset_id = "usv1"
