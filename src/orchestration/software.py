@@ -155,7 +155,7 @@ class engine:
                     "pose": {"x": x, "y": y, "psi_rad": psi},
                     "speed": {"u": u, "v": v, "r": r},
                     "motor_commands": {"Ul": float(s["Ul"]), "Ur": float(s["Ur"])},
-                    "Thrust": {"Tl": float(s["Tl"]), "Tr": float(s["Tr"])},
+                    "Thrust": {"Tl": float(s["T"]), "Tr": float(s["alpha"])},
                 },
 
                 "belief": {
@@ -186,10 +186,10 @@ class engine:
                     },
                     "actuators": {
                         "cmd": {"Ul": float(s["Ul"]), "Ur": float(s["Ur"])},
-                        "thrust_cmd": {"Tl": float(s["Tl_cmd"]), "Tr": float(s["Tr_cmd"])},
-                        "thrust": {"Tl": float(s["Tl"]), "Tr": float(s["Tr"])},
+                        "thrust_cmd": {"Tl": float(s["T_cmd"]), "Tr": float(s["alpha_cmd"])},
+                        "thrust": {"Tl": float(s["T"]), "Tr": float(s["alpha"])},
                         "cmd_saturated": bool(abs(s["Ul"]) >= 255 or abs(s["Ur"]) >= 255),
-                        "thrust_saturated": bool(max(s["Tl"], s["Tr"]) >= 0.99 * T_max),
+                        "thrust_saturated": bool(max(s["T"], s["T"]) >= 0.99 * T_max),
                     },
                     "environment": {
                         "clearance": float(self.terrain.distance(x, y)),

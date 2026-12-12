@@ -16,9 +16,10 @@ USV_inputs = {
     "u_max": 10,          # m/s
 
     # propulsion
-    "T_max": 1000,         # N/moteur -> 2*T_max = 1000 N ≈ résistance à 15 m/s
-    "tau_motors": 0.25,   # s, moteurs plus petits donc plus réactifs
-    "prop_lever": 0.75,   # m (< B/2 = 0.7)
+    "T_max": 3000,         # N/moteur -> 2*T_max = 1000 N ≈ résistance à 15 m/s
+    "tau_motors": 0.5,   # s, moteurs plus petits donc plus réactifs
+    "tau_steering": 0.1,
+    "prop_lever": 1.5,   # m (< B/2 = 0.7)
 
     # masses ajoutées
     "added_u_ratio": 0.05,
