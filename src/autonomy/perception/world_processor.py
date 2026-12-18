@@ -18,7 +18,8 @@ class process_world:
         self.low_res = low_res # size of one cell in the computed gridmaps
         self.occupancy_gridmap = self.build_occupancy_gridmap()
         self.coord_gridmap = self.build_coord_gridmap()
-        self.cost_gridmap = self.build_cost_gridmap(specs["length"]/2, decay_length)
+        self.inflated_occupancy_gridmap = self.inflate(self.occupancy_gridmap, specs["length"])
+        self.cost_gridmap = self.build_cost_gridmap(self.inflated_occupancy_gridmap, decay_length)
 
     def build_occupancy_gridmap(self):
 
@@ -47,15 +48,7 @@ class process_world:
         X, Y = np.meshgrid(xs, ys)
         return np.stack((X, Y), axis=-1)
 
-    def build_cost_gridmap(self, inflation_length, affected_distance):
-        ### inflating the obstacles by dilating the image.
-
-        r = int(np.ceil(inflation_length / self.low_res))
-
-        yy, xx = np.ogrid[-r:r + 1, -r:r + 1] #
-        kernel = (xx**2 + yy**2 <= r**2).astype(np.uint8)
-
-        inflated_map = cv2.dilate(self.occupancy_gridmap, kernel)
+    def build_cost_gridmap(self, inflated_map, affected_distance):
 
         ### Putting an exponential decrease cost
 
@@ -71,7 +64,18 @@ class process_world:
         cost[occ] = 255
 
         return np.rint(np.clip(cost, 0, 255)).astype(np.uint8)
+    
+    def inflate(self, occupancy_gridmap, inflation_length):
+        ### inflating the obstacles by dilating the image.
+        r = int(np.ceil(inflation_length / self.low_res))
 
+        yy, xx = np.ogrid[-r:r + 1, -r:r + 1] #
+        kernel = (xx**2 + yy**2 <= r**2).astype(np.uint8)
+
+        inflated_map = cv2.dilate(occupancy_gridmap, kernel)
+        
+        return inflated_map
+    
     def get_ind_from_coord(self, x, y):
         i_max, j_max, _ = np.shape(self.coord_gridmap)
         x0, y0 = self.coord_gridmap[-1, 0]

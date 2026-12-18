@@ -13,13 +13,13 @@ mode_in_real_time = "in_real_time"
 mode_on_log = "on_log"
 
 def main():
-    path_scenario = path_a_star_very_complex_scenario
-    mode = mode_on_log
+    path_scenario = path_a_star_complex_scenario
+    mode = mode_playback
     tactical_nav = software(specs = specs, 
                             parameters = parameters, 
                             path_scenario = path_scenario, 
                             mode= mode, 
-                            max_ticks=10000, 
+                            max_ticks=60000, 
                             recompute=True)
 
 

@@ -5,7 +5,7 @@ from src.autonomy.autonomy_utils import *
 
 class USV_Guidance:
     def __init__(self):
-        self.u_cruise = 5
+        self.u_cruise = 12.5
 
     def direct_waypoints(self, x_USV:float, y_USV:float, 
                                x_target:float, y_target:float)->float:

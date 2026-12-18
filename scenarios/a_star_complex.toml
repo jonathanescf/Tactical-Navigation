@@ -81,5 +81,5 @@ type = "a_star"
 arrival_radius = 10
 
 waypoints = [
-    [57, -196],
+    [67, -186],
 ]
