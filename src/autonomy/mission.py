@@ -12,15 +12,6 @@ class USV_Mission():
         Ur = 255
         print("Is the USV moving foward ?")
         self.ardu.send_arduino_cmd_motor(Ul, Ur)
-
-    def cap_to(self, nav_state, psi_desired_deg:float, cmd_desired:float = 255)->None:
-        """
-        Sets the USV to a certain heading
-        """
-        x_USV, y_USV, psi_USV, u_USV, v_USV, r_USV = nav_state
-        u_desired = cmd_desired * (self.max_speed/255)
-        Ul, Ur = self.controller(u_USV, psi_USV, u_desired, np.radians(psi_desired_deg))
-        return Ul, Ur
     
     def go_to_waypoint_step(self, nav_state, waypoint_state, 
                             interception_accuracy=0.1):

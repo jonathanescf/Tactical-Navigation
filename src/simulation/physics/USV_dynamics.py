@@ -6,12 +6,11 @@ def USV_physic_step(body, dt, p):
     Computes the physics step of the USV.
     """
     if body.terrain.distance(body.x, body.y) < 0:
-        print("WARNING: COLLISION WITH AN OBSTACLE")
         return
 
     # Thrust matrix at each dt 
-    body.T = body.T + (body.T_cmd - body.T) * dt / p["tau_motors"]
-    body.alpha = body.alpha + (body.alpha_cmd - body.alpha) * dt / p["tau_steering"]
+    body.T = np.clip(body.T + (body.T_cmd - body.T) * dt / p["tau_motors"], -p["T_max"], p["T_max"])
+    body.alpha = np.clip(body.alpha + (body.alpha_cmd - body.alpha) * dt / p["tau_steering"], - p["alpha_max"], p["alpha_max"])
 
     # Dynamics equations
     eta_dot, nu_dot, T_prop, T_hydro, F_corio = dynamics(body.eta, body.nu, body.T, body.alpha, p)
@@ -60,8 +59,7 @@ def dynamics(eta, nu, T, alpha, p):
                         [np.sin(eta[2]),  np.cos(eta[2]), 0],
                         [0,               0,              1]]) @ nu
 
-    nu_dot = M_inv @ (T_prop + T_hydro) #TODO! add back he F_corio with the right sign
-    print("WARNING: CORIOLIS FORCE NOT IMPLEMENTED IN DYNAMICS")
+    nu_dot = M_inv @ (T_prop + T_hydro - F_corio) 
     return eta_dot, nu_dot, T_prop, T_hydro, F_corio
 
 def USV__physic_step_wo_dynamic(body, dt:float): 
@@ -85,7 +83,6 @@ def USV__physic_step_wo_dynamic(body, dt:float):
         if body.terrain.distance(x_new, y_new) < 0:
             body.nu = np.zeros(3)
             body.nu_dot = np.zeros(3)
-            print("WARNING: COLLISION WITH AN OBSTACLE")
 
         else:
             body.eta = eta_new

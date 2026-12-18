@@ -13,12 +13,13 @@ USV_inputs = {
     "m": 500,             # kg
     "length": 4,          # m  (Fn = 2.14 à 15 m/s)
     "width": 1.5,         # m  (L/B = 3.6)
-    "u_max": 10,          # m/s
+    "u_max": 12.5,          # m/s
 
     # propulsion
-    "T_max": 3000,         # N/moteur -> 2*T_max = 1000 N ≈ résistance à 15 m/s
-    "tau_motors": 0.5,   # s, moteurs plus petits donc plus réactifs
-    "tau_steering": 0.1,
+    "T_max": 5000, 
+    "alpha_max": np.radians(35),
+    "tau_motors": 0.75,   # s, moteurs plus petits donc plus réactifs
+    "tau_steering": 0.25,
     "prop_lever": 1.5,   # m (< B/2 = 0.7)
 
     # masses ajoutées
@@ -54,7 +55,7 @@ def derive_USV_specs(specs: dict) -> dict:
 
 
 parameters = {
-    "render_fps": 24,
+    "render_fps": 60,
     "dt": 0.01,
     "dx": 0.1,
     "dy": 0.1,
