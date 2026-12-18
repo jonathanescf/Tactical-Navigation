@@ -8,7 +8,10 @@ class USV_Control:
         self.u_max = specs["u_max"]
         self.T_max = specs["T_max"]
         self.prop_lever = specs["prop_lever"]
-        self.last_t_reset = 0.0
+        
+        self.eta_des = None
+        self.nu_des = None
+        self.T_prop_des = None
 
         # Cinematic PID controller variables
         self.previous_xy_t_meas = None
@@ -41,10 +44,10 @@ class USV_Control:
         eta_err = np.array([eta_des[0] - eta_hat[0], 
                             eta_des[1] - eta_hat[1], 
                             sawtooth(eta_des[2] - eta_hat[2])])
-
-        Kp = np.diag([5, 1, 200])
-        Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 25])
+        self.eta_des = eta_des
+        Kp = np.diag([10, 10,10]) # 10, 10, 10
+        Ki = np.diag([0, 0, 0])    # 0, 0, 0 
+        Kd = np.diag([0, 0, 0])    # 0, 0, 0
 
         # derivative of x, y: only on a new GPS meassurement
         last_t_gps_meas = self.t_gps_meas
@@ -70,7 +73,7 @@ class USV_Control:
 
         # On every tick
         dt = self.clock.now() - self.previous_eta_t
-        self.integral_eta_err = np.clip(self.integral_eta_err + eta_err * dt, -1000, 1000)
+        self.integral_eta_err = np.clip(self.integral_eta_err + eta_err * dt, -1000, 1000) # anti windup. le coefficient doit etre change pour que l on pass epas au dessus de al saturation des moeturs
         self.derivative_eta_err = np.array([self.derivative_xy_err[0], 
                                                 self.derivative_xy_err[1], 
                                                 self.derivative_psi_err])
@@ -78,9 +81,9 @@ class USV_Control:
 
         eta_dot_des = Kp @ eta_err + Ki @ self.integral_eta_err + Kd @ self.derivative_eta_err
         nu_des = Rot(eta_hat[2]).T @ eta_dot_des
-        
         nu_des = self.adapt(nu_des)
         
+        self.nu_des = nu_des
         return nu_des
 
     def dynamic_pid_controller(self, nu_hat, nu_des):
@@ -89,9 +92,9 @@ class USV_Control:
         """
         nu_err = nu_des - nu_hat
 
-        Kp = np.diag([10, 1, 100])
-        Ki = np.diag([0.1, 0.1, 0.1])
-        Kd = np.diag([0.5, 0.5, 25])
+        Kp = np.diag([1000, 0, 600]) # 1000, 0, 750
+        Ki = np.diag([0, 0, 0])      # 0, 0, 0
+        Kd = np.diag([0, 0, 1000])    # 0, 0, 900
 
         # derivative of u, v: only on a new GPS measurement
         last_t_gps_meas = self.t_gps_meas
@@ -117,7 +120,7 @@ class USV_Control:
 
         # On every tick
         dt = self.clock.now() - self.previous_nu_t
-        self.integral_nu_err = np.clip(self.integral_nu_err + nu_err * dt, -1000, 1000)
+        self.integral_nu_err = np.clip(self.integral_nu_err + nu_err * dt, -1000, 1000) # anti windup. le coefficient doit etre change pour que l on pass epas au dessus de al saturation des moeturs
         self.derivative_nu_err = np.array([self.derivative_uv_err[0],
                                         self.derivative_uv_err[1],
                                         self.derivative_r_err])
@@ -126,33 +129,28 @@ class USV_Control:
         T_prop_des = Kp @ nu_err + Ki @ self.integral_nu_err + Kd @ self.derivative_nu_err
 
         return T_prop_des
-    
+
     def control_allocation(self, T_prop_des: np.ndarray):
+
         alpha_max = np.radians(35)
 
-        # [X, Y, N] = B @ [Fx, Fy]
-        B = np.array([[1.0, 0.0],
-                    [0.0, 0.0],   # Y non commande
-                    [0.0, -self.prop_lever]])
+        B = np.array([
+            [1.0, 0.0],
+            [0.0, 0.0],
+            [0.0, -self.prop_lever]
+        ])
 
         Fx, Fy = np.linalg.pinv(B) @ T_prop_des
-
-        # we first compute the Fy needed to turn
-        Fy_max = self.T_max * np.sin(alpha_max)
-        Fy = np.clip(Fy, -Fy_max, Fy_max)
         
-        # We compute the longitudinal force that the motor is able to provide before reaching T_max
-        Fx_max = np.sqrt(self.T_max**2 - Fy**2)
-        Fx = np.clip(Fx, 0.0, Fx_max)      
-          
-        T_cmd = np.hypot(Fx, Fy)
         alpha_cmd = np.arctan2(Fy, Fx)
-        
-        # If the ideal angle is above alpha max, we push more to turn more
-        if abs(alpha_cmd) > alpha_max:
+        if abs(alpha_cmd) <= alpha_max:
+            T_cmd = np.clip(np.hypot(Fx, Fy), 0.0, self.T_max)
+        else:                                                   # on honore le moment demandé, pas l'avance
             alpha_cmd = np.sign(alpha_cmd) * alpha_max
-            T_cmd = abs(Fy) / np.sin(alpha_max)
-
+            T_cmd = np.clip(abs(Fy) / np.sin(alpha_max), 0.0, self.T_max)
+        
+        # print(np.degrees(np.arctan2(Fy, Fx)))
+        
         return T_cmd, alpha_cmd
  
     def motion_control(self, eta_hat, nu_hat, eta_des):
@@ -160,38 +158,9 @@ class USV_Control:
         Computes the control input using a PID controller.
         """
 
-        if self.clock.now() - self.last_t_reset > 15:
-            self.reset_params()
-            self.last_t_reset = self.clock.now()
-
         nu_des = self.cinematic_pid_controller(eta_hat, eta_des)
         T_prop_des = self.dynamic_pid_controller(nu_hat, nu_des)
         
 
         T_cmd, alpha_cmd = self.control_allocation(T_prop_des)
         return T_cmd, alpha_cmd
-
-
-    def reset_params(self):
-        self.previous_xy_t_meas = None
-        self.previous_xy_err = np.zeros(2)
-        self.derivative_xy_err = np.zeros(2)
-
-        self.previous_psi_t_meas = None
-        self.previous_psi_err = 0.0
-        self.derivative_psi_err = 0.0
-
-        self.previous_eta_t = self.clock.now()
-        self.integral_eta_err = np.zeros(3)
-
-        self.previous_uv_t_meas = None
-        self.previous_uv_err = np.zeros(2)
-        self.derivative_uv_err = np.zeros(2)
-
-        self.previous_r_t_meas = None
-        self.previous_r_err = 0.0
-        self.derivative_r_err = 0.0
-
-        self.previous_nu_t = self.clock.now()
-        self.integral_nu_err = np.zeros(3)
-

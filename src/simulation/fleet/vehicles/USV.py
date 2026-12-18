@@ -77,7 +77,5 @@ class USV_body:
                 "F_corio": self.F_corio
             }
 
-    def get_space_state(self):
-            return self.x, self.y, self.psi_rad, self.u, self.v, self.r, self.Ul, self.Ur, self.Tl, self.Tr
             
             

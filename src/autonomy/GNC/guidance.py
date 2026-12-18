@@ -5,9 +5,7 @@ from src.autonomy.autonomy_utils import *
 
 class USV_Guidance:
     def __init__(self):
-        self.u_des = 0.0
-        self.psi_des = 0.0
-
+        self.u_cruise = 5
 
     def direct_waypoints(self, x_USV:float, y_USV:float, 
                                x_target:float, y_target:float)->float:
@@ -20,6 +18,9 @@ class USV_Guidance:
 
 
     def adapt(self, nu_des):
+        nu_des[0] = np.clip(nu_des[0], 0.5, self.u_cruise)
+        nu_des[1] = 0.0 # cant compute v under actionned 
+        nu_des[2] = nu_des[2] # no changes on this one
         return nu_des
 
     def get_desired_heading(self, x_USV, y_USV, 

@@ -4,7 +4,7 @@ import heapq
 import matplotlib.pyplot as plt
 
 
-def A_star(grid_map:np.ndarray, cost_map:np.ndarray, start_ind:tuple, goal_ind:tuple, blocked_threshold:int = 255,  w = 0.1, wp_min_dist:float  = 10) -> list[tuple] | None:
+def A_star(grid_map:np.ndarray, cost_map:np.ndarray, start_ind:tuple, goal_ind:tuple, blocked_threshold:int = 255,  w = 0.1, wp_min_dist:float  =  15) -> list[tuple] | None:
 
     # g_score: calculated path cost from start to current
     # h_score: estimated cost from current to end. euclidian distance

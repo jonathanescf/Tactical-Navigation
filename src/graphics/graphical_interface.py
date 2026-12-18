@@ -1,10 +1,12 @@
+import json
 import multiprocessing as mp
 import queue
 import time
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
-
+from src.orchestration.config import parameters
 import matplotlib
 matplotlib.use("QtAgg")
 import matplotlib.pyplot as plt
@@ -12,7 +14,7 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch, Polygon, Rectangle
+from matplotlib.patches import Patch, Polygon, Rectangle, Wedge
 from matplotlib.ticker import MaxNLocator
 from matplotlib.widgets import Button
 
@@ -27,12 +29,12 @@ WINDOW_TITLEBAR_PX = 40     # marge retranchée à la hauteur de l'écran (barre
 IPC_QUEUE_MAX = 256         # taille max de la file carte -> panneau (au-delà, les snapshots sont abandonnés)
 
 # ---- Cadences de rendu ----
-RENDER_FPS_DEFAULT = 30       # cadence de la carte (surchargeable par parameters["render_fps"])
+RENDER_FPS_DEFAULT = 60       # cadence de la carte (surchargeable par parameters["render_fps"])
 PANEL_FPS = 5                 # panneau, fenêtre unique (le rendu complet fait saccader la carte)
-PANEL_FPS_SEPARATE = 20       # panneau, mode séparé (n'affecte plus la carte : tu peux monter plus haut)
+PANEL_FPS_SEPARATE = 40       # panneau, mode séparé (n'affecte plus la carte : tu peux monter plus haut)
                               # surchargeable par parameters["panel_fps"]
 
-ARROW_LEN = 5.0
+ARROW_LEN = parameters["USV_specs"]["length"]
 EST_ARROW_LEN = 4.0
 DES_ARROW_LEN = 12.0     # longueur de la flèche de cap désiré sur la carte (m)
 TRAIL_LEN = 2000
@@ -41,20 +43,37 @@ LEGEND_H = 0.085         # hauteur (fraction de la fenêtre) de la légende sous
 LEGEND_HIDDEN_ALPHA = 0.3   # opacité d'une entrée de légende dont les artistes sont masqués
 LEGEND_PICK_RADIUS = 6      # rayon de clic (points) sur les symboles de la légende
 
+# ---- Replay : lecture d'un run enregistré ----
+LOG_DIR = Path(__file__).resolve().parents[2] / "log"   # même dossier que recorder.RUNS_DIR (software.py)
+TRANSPORT_H = 0.045      # hauteur réservée sous la légende pour la barre de lecture
+TRANSPORT_AXIS_H = 0.030 # hauteur de l'axe de la barre
+META_KEYS = ("name", "waypoints", "vehicle", "base_size", "arrival_radius")
+SPEEDS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
+SEEK_STEP = 5.0          # flèches gauche / droite (s)
+# zones horizontales de la barre, en coordonnées de l'axe
+PLAY_ZONE = (0.005, 0.082)
+BAR_ZONE = (0.102, 0.545)
+SPEED_X0, SPEED_STEP, SPEED_W = 0.762, 0.0395, 0.036
+
 # ---- Options d'interface ----
 FULLSCREEN = False        # plein écran à l'ouverture ('f' pour basculer ensuite) ; fenêtre unique seulement
 SIDE_WIDTH = 1.75        # largeur du panneau latéral relative à la carte (qui vaut 2.0)
 RADIO_X = 0.42           # début (fraction de la largeur du panneau) de la zone des boutons radio dans l'en-tête
-MOTOR_LIM = 1.0          # amplitude initiale des commandes moteurs Ul/Ur (s'élargit toute seule si dépassée)
-THRUST_LIM = 1.0         # amplitude initiale des poussées Tl/Tr (s'élargit toute seule si dépassée)
-THRUST_UNIT = "N"        # unité affichée pour la poussée (à adapter à ton modèle)
+THRUST_UNIT = "N"        # unité affichée pour la poussée
+# Signe de la composante Coriolis dans la force totale. forces.coriolis est le terme Cν du côté GAUCHE de
+# M·ν̇ + Cν + Dν = τ et n'est pas encore appliqué dans la physique : signe à basculer à la main plus tard.
+CORIOLIS_SIGN = +1.0
+SHOW_NU_TAU_DES = False  # nu_des / tau_des ne sont pas exposés par le brain : passer à True quand ils le seront
 SPEED_MAX = 5.0          # échelle initiale de la jauge / du graphe de vitesse, en m/s (s'élargit toute seule)
 SPEED_TOL = 0.25         # écart |v - consigne| (m/s) en dessous duquel l'écart s'affiche en "OK"
 HISTORY_S = 30.0         # fenêtre glissante des mini-graphes temporels, en secondes
 BAR_HEADROOM = 1.25      # marge au-dessus des barres pour afficher les valeurs
-SETPOINT_KEY = "desired_speed"      # clé (dans belief, ou à la racine de l'asset) de la vitesse désirée, optionnelle
-HEADING_KEY = "desired_heading"     # idem pour le cap désiré (en radians, repère monde), optionnel
+HEADING_KEY = "desired_heading"     # clé (dans belief) du cap désiré (rad, repère monde)
 HEADING_TOL_DEG = 5.0               # écart de cap (°) en dessous duquel il s'affiche en "OK"
+V_TOL = 0.25             # écart |v_des - v̂| (m/s) en dessous duquel il s'affiche en "OK"
+R_TOL_DEG = 5.0          # écart |r_des - r̂| (°/s) en dessous duquel il s'affiche en "OK"
+TAU_TOL_FRAC = 0.10      # écart τ réalisé - désiré toléré : fraction de T_max (X) ou T_max·prop_lever (N)
+ETA_DIFF_TOL = 0.1       # distance (m) entre η_des et la cible au-delà de laquelle η_des est marqué sur la carte
 MS_TO_KN = 1.0 / 0.514444
 
 # ---- Vue de suivi ----
@@ -65,9 +84,6 @@ ZOOM_MIN_W = 30.0        # largeur de vue minimale (m) ; > 2 × DES_ARROW_LEN po
 # ---- Carte en mode SIM DEBUG (USV centré, sans carte ni A*) ----
 DEBUG_W0 = 30.0          # largeur de vue (m) à l'activation du mode SIM DEBUG
 DEBUG_MIN_W = 6.0        # largeur de vue minimale (m) en SIM DEBUG (zoom +/−)
-DEBUG_HULL_L = 2.0       # longueur de la coque dessinée (m)   <-- à adapter à ton USV
-DEBUG_HULL_W = 0.9       # largeur de la coque dessinée (m)    <-- à adapter à ton USV
-MOTOR_Y_SIGN = 1.0       # côté du moteur L dans le repère corps : +1 si l'axe y pointe vers la gauche, -1 sinon
 DEBUG_ARROW_FRAC = 0.19  # longueur d'une flèche « pleine échelle », en fraction de la plus petite dimension de la vue
 DEBUG_ARC_SWEEP = float(np.radians(120.0))   # balayage d'un arc de rotation à pleine échelle
 DEBUG_PEAK_DECAY = 0.995 # décroissance de l'échelle automatique, par image (l'échelle suit le pic récent)
@@ -91,10 +107,9 @@ BTN_OFF     = "#222a31"
 BTN_HOVER   = "#2d3741"
 BTN_ON      = "#46708a"   # bleu acier
 GAUGE_BG    = "#2a333b"
-CMD_L       = "#b86a62"   # commande bâbord (Ul) : brique
-CMD_R       = "#6a9e7f"   # commande tribord (Ur) : vert sauge
-THR_L       = "#d4a39c"   # poussée bâbord (Tl) : brique clair
-THR_R       = "#97c0a6"   # poussée tribord (Tr) : sauge clair
+THR_COLOR   = "#d4a39c"   # poussée T appliquée : brique clair
+ALPHA_COLOR = "#97c0a6"   # angle α appliqué : sauge clair
+PSI_ERR_COLOR = "#c9a0dc" # erreur de cap sur le cercle trigonométrique du cadran α : mauve
 OK_COLOR    = "#74a384"
 WARN_COLOR  = "#cf9a5c"
 ASSET_COLORS = ["#6fb0c8", "#9d8bb8", "#d7dbe0", "#d09a62", "#c48aa3"]   # bleu acier, mauve, blanc cassé, ambre, rose poudré
@@ -105,7 +120,6 @@ PANEL_MODES = {"gcs": "GCS", "debug": "SIM DEBUG"}
 DEBUG_PAGES = {"forces": "Forces", "motion": "Motion", "actuators": "Actuators"}
 DEFAULT_PANEL_MODE = "gcs"
 MODE_BUTTON_H = 0.026       # hauteur (fraction de la fenêtre) des boutons de mode, sous l'en-tête
-MOTOR_CMD_SAT = 255.0       # butée des commandes moteurs Ul / Ur
 CLEARANCE_WARN = 5.0        # distance aux obstacles (m) sous laquelle elle passe en alerte
 ACCEL_MIN = 1e-3            # |nu_dot| minimal pour calculer le rapport TOTAL / nu_dot
 F_PROP  = "#3987e5"         # forces : propulsion
@@ -159,13 +173,10 @@ def _wrap_deg(angle_rad: float) -> float:
     return float(np.degrees((angle_rad + np.pi) % (2.0 * np.pi) - np.pi))
 
 
-def _get_setpoint(asset: dict, key: str = SETPOINT_KEY):
-    """Consigne du contrôleur (vitesse ou cap) si elle est exposée dans le snapshot, sinon None."""
-    for src in (asset.get("belief", {}), asset):
-        sp = src.get(key)
-        if sp is not None:
-            return float(sp)
-    return None
+def _get_setpoint(asset: dict, key: str = HEADING_KEY):
+    """Consigne de cap belief[key] (rad), ou None."""
+    sp = (asset.get("belief") or {}).get(key)
+    return None if sp is None else float(sp)
 
 
 def _num(x) -> float:
@@ -174,17 +185,20 @@ def _num(x) -> float:
 
 
 def _get_est_speed(belief: dict) -> tuple[float, float, float]:
-    """(û, v̂, r̂) depuis belief["estimated_speed"] (NaN si absente).
-    Accepte le nouveau format dict {"u_hat", "v_hat", "r_hat"} ou l'ancien format (float = û seul)."""
-    ev = belief.get("estimated_speed")
-    if isinstance(ev, dict):
-        return _num(ev.get("u_hat")), _num(ev.get("v_hat")), _num(ev.get("r_hat"))
-    return _num(ev), np.nan, np.nan
+    """(û, v̂, r̂) depuis belief["estimated_speed"] (NaN si absente)."""
+    ev = belief.get("estimated_speed") or {}
+    return _num(ev.get("u_hat")), _num(ev.get("v_hat")), _num(ev.get("r_hat"))
 
 
 def _fmt(val: float, spec: str, suffix: str = "") -> str:
     """Formate une valeur ; « -- » si elle est absente / non finie."""
     return f"{val:{spec}}{suffix}" if np.isfinite(val) else "--"
+
+
+def _floats(data, keys: tuple) -> dict:
+    """{clé: float} extrait d'un dict qui peut être None ; NaN pour toute valeur absente."""
+    data = data or {}
+    return {k: _num(data.get(k)) for k in keys}
 
 
 def _drift_deg(u: float, v: float) -> float:
@@ -196,21 +210,27 @@ def _drift_deg(u: float, v: float) -> float:
 
 def _unpack(asset: dict) -> SimpleNamespace:
     """Grandeurs d'un USV extraites du snapshot (utilisé par la carte, les données et le panneau).
-    Accepte un asset complet ou allégé (« _path_len » remplace alors le trajet complet)."""
+    Toute valeur absente vaut NaN. Accepte un asset complet ou allégé (plan sans « path »)."""
     truth, belief = asset["truth"], asset["belief"]
-    spd = truth["speed"]
+    spd = _floats(truth.get("speed"), ("u", "v", "r"))
+    act = _floats(truth.get("actuator"), ("T", "alpha"))
+    cmd = _floats(belief.get("command"), ("T", "alpha"))
+    control = belief.get("control") or {}
     u_hat, v_hat, r_hat = _get_est_speed(belief)
-    path = belief.get("path")
-    n_path = belief["_path_len"] if "_path_len" in belief else (len(path) if path else 0)
+    plan = asset.get("plan") or {}
+    psi_des = _get_setpoint(asset)
     return SimpleNamespace(
-        belief=belief, pose=truth["pose"],
-        est={k: _num((belief.get("estimated_pose") or {}).get(k)) for k in ("x", "y", "psi_rad")},
+        belief=belief, pose=_floats(truth.get("pose"), ("x", "y", "psi_rad")),
+        est=_floats(belief.get("estimated_pose"), ("x", "y", "psi_rad")),
         u=spd["u"], v=spd["v"], r=spd["r"],                       # vérité : avance, dérive, lacet
-        ul=truth["motor_commands"]["Ul"], ur=truth["motor_commands"]["Ur"],
-        tl=truth["Thrust"]["Tl"], tr=truth["Thrust"]["Tr"],
+        T=act["T"], alpha=act["alpha"],                           # propulseur : état physique
+        T_cmd=cmd["T"], alpha_cmd=cmd["alpha"],                   # propulseur : commande
         u_hat=u_hat, v_hat=v_hat, r_hat=r_hat,                    # estimation : avance, dérive, lacet
-        path=path, n_path=n_path, tgt=belief["ongoing_target"],
-        sp=_get_setpoint(asset), psi_des=_get_setpoint(asset, HEADING_KEY))
+        eta_des=_floats(control.get("eta_des"), ("x", "y", "psi_rad")),
+        nu_des=_floats(control.get("nu_des"), ("u", "v", "r")),
+        tau_des=_floats(control.get("tau_des"), ("X", "Y", "N")),
+        path=plan.get("path"), n_path=plan.get("length") or 0, plan_version=plan.get("version"),
+        tgt=belief.get("ongoing_target"), psi_des=psi_des)
 
 
 _R2D = 180.0 / np.pi
@@ -218,7 +238,7 @@ _FORCE_SOURCES = (("p", "propulsion"), ("h", "hydro"), ("c", "coriolis"), ("t", 
 
 
 def _add_total_force(snap):
-    """Ajoute debug.forces.total = propulsion + hydro + coriolis (X, Y, N) à chaque asset.
+    """Ajoute debug.forces.total = propulsion + hydro + CORIOLIS_SIGN·coriolis (X, Y, N) à chaque asset.
     Le total n'est plus fourni par le snapshot : il est recomposé ici. Idempotent."""
     if not snap:
         return snap
@@ -229,7 +249,10 @@ def _add_total_force(snap):
         parts = [forces.get(src) for src in ("propulsion", "hydro", "coriolis")]
         if any(p is None for p in parts):
             continue                                   # une composante manque : pas de total (affiché « -- »)
-        forces["total"] = {ax: float(sum(p[ax] for p in parts)) for ax in "XYN"}
+        # forces.coriolis est le terme Cν du côté gauche de M·ν̇ + Cν + Dν = τ, pas encore appliqué dans la
+        # physique : CORIOLIS_SIGN sera basculé à la main plus tard. (_num : composante None -> NaN -> « -- »)
+        signs = (1.0, 1.0, CORIOLIS_SIGN)
+        forces["total"] = {ax: float(sum(k * _num(p.get(ax)) for k, p in zip(signs, parts))) for ax in "XYN"}
     return snap
 
 
@@ -245,10 +268,11 @@ _DEBUG_FIELDS = tuple(
     ("r_hat", "belief.estimated_speed.r_hat", _R2D),
     ("beta", "debug.kinematics.beta", _R2D),
     ("psi", "truth.pose.psi_rad", 1.0), ("cog", "debug.kinematics.cog", 1.0),
-    ("psi_des", "belief.desired_heading", 1.0), ("u_des", "belief.desired_speed", 1.0),
-    ("Ul", "debug.actuators.cmd.Ul", 1.0), ("Ur", "debug.actuators.cmd.Ur", 1.0),
-    ("Tlc", "debug.actuators.thrust_cmd.Tl", 1.0), ("Trc", "debug.actuators.thrust_cmd.Tr", 1.0),
-    ("Tl", "debug.actuators.thrust.Tl", 1.0), ("Tr", "debug.actuators.thrust.Tr", 1.0),
+    ("psi_des", "belief.desired_heading", 1.0),
+    ("u_des", "belief.control.nu_des.u", 1.0), ("v_des", "belief.control.nu_des.v", 1.0),
+    ("r_des", "belief.control.nu_des.r", _R2D),
+    ("Tc", "belief.command.T", 1.0), ("T", "truth.actuator.T", 1.0),
+    ("alphac", "belief.command.alpha", _R2D), ("alpha", "truth.actuator.alpha", _R2D),
     ("psi_err", "debug.control.psi_err", _R2D), ("e_pos", "debug.errors.pos", 1.0),
 )
 _DEBUG_COL = {name: i + 1 for i, (name, _, _) in enumerate(_DEBUG_FIELDS)}     # colonne 0 = temps
@@ -264,7 +288,8 @@ def _dig(data, path: str) -> float:
 
 
 # graphes de la vue debug : (titre, [(champ, légende, couleur, style)], type d'échelle, amplitude minimale)
-# types : "sym" (centrée sur 0), "pos" (à partir de 0), "angle" (caps déroulés, en degrés)
+# types : "sym" (centrée sur 0), "pos" (à partir de 0), "angle" (caps déroulés, en degrés),
+#         "thrust" / "alpha" (échelle fixe lue dans « vehicle » : [0, T_max] et ±alpha_max)
 def _force_plot(axis: str, title: str) -> tuple:
     return (title, [(axis + "p", "Propulsion", F_PROP, "-"), (axis + "h", "Hydro", F_HYDRO, "-"),
                     (axis + "c", "Coriolis", F_COR, "-"), (axis + "t", "Total (P+H+C)", F_TOT, "--")], "sym", 1.0)
@@ -277,35 +302,40 @@ _DEBUG_PLOTS = {
         _force_plot("N", "Yaw N [N·m]"),
     ]),
     "motion": (2, [                                  # remplissage ligne par ligne
-        ("u, v [m/s]", [("u", "u", F_PROP, "-"), ("u_hat", "û", F_PROP, ":"),
-                        ("v", "v", F_HYDRO, "-"), ("v_hat", "v̂", F_HYDRO, ":")], "sym", 0.5),
+        ("u, v [m/s]", [("u", "u", F_PROP, "-"), ("u_hat", "û", F_PROP, ":"), ("u_des", "u des", F_PROP, "--"),
+                        ("v", "v", F_HYDRO, "-"), ("v_hat", "v̂", F_HYDRO, ":"),
+                        ("v_des", "v des", F_HYDRO, "--")], "sym", 0.5),
         ("u̇, v̇ [m/s²]", [("du", "u̇", F_PROP, "-"), ("dv", "v̇", F_HYDRO, "-")], "sym", 0.2),
-        ("r [°/s]", [("r", "r", F_PROP, "-"), ("r_hat", "r̂", F_HYDRO, ":")], "sym", 5.0),
+        ("r [°/s]", [("r", "r", F_PROP, "-"), ("r_hat", "r̂", F_HYDRO, ":"), ("r_des", "r des", TARGET, "--")],
+         "sym", 5.0),
         ("ṙ [°/s²]", [("dr", "ṙ", F_PROP, "-")], "sym", 5.0),
         ("Angles [°]", [("psi", "ψ", F_TOT, "-"), ("cog", "COG", F_HYDRO, "-"),
                         ("psi_des", "ψ des", TARGET, "--")], "angle", 10.0),
         ("Drift β [°]", [("beta", "β", F_PROP, "-")], "sym", 5.0),
     ]),
-    "actuators": (2, [
-        ("Motor cmd", [("Ul", "Ul (L)", CMD_L, "-"), ("Ur", "Ur (R)", CMD_R, "-")], "sym", MOTOR_CMD_SAT),
+    "actuators": (2, [                               # nombre impair : le dernier graphe prend toute la largeur
+        ("Thrust T [N]", [("Tc", "cmd", TARGET, "--"), ("T", "applied", THR_COLOR, "-")], "thrust", 0.0),
+        ("Azimuth α [°]", [("alphac", "cmd", TARGET, "--"), ("alpha", "applied", ALPHA_COLOR, "-")], "alpha", 0.0),
         ("Speed loop [m/s]", [("u_des", "u des", TARGET, "--"), ("u_hat", "û", F_PROP, "-"),
                               ("u", "u", F_TOT, ":")], "sym", 0.5),
-        ("Left thrust [N]", [("Tlc", "cmd", TARGET, "--"), ("Tl", "applied", THR_L, "-")], "sym", 1.0),
         ("Heading error, des − est [°]", [("psi_err", "error", F_PROP, "-")], "sym", 5.0),
-        ("Right thrust [N]", [("Trc", "cmd", TARGET, "--"), ("Tr", "applied", THR_R, "-")], "sym", 1.0),
         ("Position est. error [m]", [("e_pos", "‖p̂ − p‖", F_PROP, "-")], "pos", 0.5),
     ]),
 }
+if not SHOW_NU_TAU_DES:
+    for _page, (_ncols, _plots) in _DEBUG_PLOTS.items():
+        _DEBUG_PLOTS[_page] = (_ncols, [(title, [s for s in series if s[0] not in ("u_des", "v_des", "r_des")],
+                                         scale, floor) for title, series, scale, floor in _plots])
 
 
 def _light_asset(asset: dict) -> dict:
     """Copie allégée d'un asset pour l'envoi au panneau : le trajet planifié (potentiellement long,
-    et inutile au panneau) est remplacé par sa longueur."""
-    belief = asset["belief"]
-    light_belief = {k: v for k, v in belief.items() if k != "path"}
-    light_belief["_path_len"] = len(belief.get("path") or ())
-    out = {k: v for k, v in asset.items() if k != "belief"}
-    out["belief"] = light_belief
+    et inutile au panneau) est retiré ; seules la version et la longueur du plan sont gardées."""
+    plan = asset.get("plan")
+    if not plan:
+        return asset
+    out = dict(asset)
+    out["plan"] = {"version": plan.get("version"), "length": plan.get("length")}
     return out
 
 
@@ -324,6 +354,121 @@ def _place_window(fig, side: str) -> None:
         win.setGeometry(x, g.y(), w, g.height() - WINDOW_TITLEBAR_PX)
     except Exception:
         pass
+
+
+# =====================================================================
+#  REPLAY : lecture du log et curseur temporel
+# =====================================================================
+def latest_run(log_dir=LOG_DIR) -> Path:
+    """Dossier de run le plus récent (les noms horodatés se trient chronologiquement)."""
+    runs = sorted(p for p in Path(log_dir).glob("*") if (p / "dynamic.jsonl").is_file())
+    if not runs:
+        raise FileNotFoundError(f"Aucun run enregistré dans {log_dir}")
+    return runs[-1]
+
+
+def read_static(run_dir) -> dict:
+    """Snapshot statique depuis run_dir/static.npz."""
+    path = Path(run_dir) / "static.npz"
+    with np.load(path) as z:
+        extent, cost = z["extent"].tolist(), z["cost"]
+        static = {
+            "bounds": z["bounds"].tolist(),
+            "terrain_grid": {"x": z["xs"].tolist(), "y": z["ys"].tolist(), "d": z["d"].tolist()},
+            # res n'est pas enregistrée mais se déduit exactement : largeur / nombre de colonnes
+            "costmap": {"res": round((extent[1] - extent[0]) / cost.shape[1], 9),
+                        "extent": extent, "cost": cost.tolist()},
+        }
+        if "meta" in z.files:
+            static.update(json.loads(str(z["meta"])))
+    missing = [k for k in META_KEYS if k not in static]
+    if missing:
+        raise RuntimeError(f"{path}: champs absents du log : {', '.join(missing)}. Passer get_static_snapshot "
+                           "au GUI, ou étendre recorder._write_static puis réenregistrer le run.")
+    return static
+
+
+def read_frames(run_dir) -> tuple[list, np.ndarray]:
+    """(frames, times) depuis run_dir/dynamic.jsonl, avec plan.path réinjecté. Tout est chargé en RAM."""
+    frames, paths = [], {}                      # paths : (asset, version) -> chemin
+    with open(Path(run_dir) / "dynamic.jsonl", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:        # dernière ligne tronquée
+                continue
+            kind = obj.pop("type", None)
+            if kind == "path":
+                paths[obj["asset"], obj["version"]] = obj["path"]
+            elif kind == "snap":
+                for a in obj["assets"]:         # même liste partagée entre les frames (pas de copie)
+                    a["plan"]["path"] = paths.get((a["id"], a["plan"]["version"]), [])
+                frames.append(obj)
+    if not frames:
+        raise ValueError(f"{run_dir}: aucune frame lisible")
+    frames.sort(key=lambda s: s["time"])
+    return frames, np.array([s["time"] for s in frames], dtype=float)
+
+
+class ReplaySource:
+    """Curseur de lecture en TEMPS SIMULÉ sur un run chargé en mémoire (aucune dépendance graphique)."""
+
+    def __init__(self, static: dict, frames: list, times):
+        if not frames:
+            raise ValueError("ReplaySource : aucune frame")
+        self._static, self.frames = static, frames
+        self.times = np.asarray(times, dtype=float)
+        self.t_end = float(self.times[-1])
+        self.t_sim = 0.0
+        self.speed = 1.0
+        self.playing = False
+        self.seek_count = 0             # permet au GUI de distinguer un saut d'une lecture normale
+
+    def static(self) -> dict:
+        return self._static
+
+    def index_at(self, t: float) -> int:
+        """Index de la dernière frame de temps <= t."""
+        return max(0, int(np.searchsorted(self.times, t + 1e-9, side="right")) - 1)
+
+    @property
+    def k_index(self) -> int:
+        return self.index_at(self.t_sim)
+
+    def dynamic(self) -> dict:
+        return self.frames[self.k_index]
+
+    def play(self):
+        if self.t_sim >= self.t_end:    # « play » en fin de run : on repart du début
+            self.seek(0.0)
+        self.playing = True
+
+    def pause(self):
+        self.playing = False
+
+    def toggle(self):
+        self.pause() if self.playing else self.play()
+
+    def set_speed(self, x: float):
+        if not x > 0:
+            raise ValueError(f"vitesse invalide : {x}")
+        self.speed = float(x)
+
+    def step_speed(self, direction: int):
+        """Vitesse précédente (-1) / suivante (+1) de SPEEDS."""
+        i = min(range(len(SPEEDS)), key=lambda j: abs(SPEEDS[j] - self.speed))
+        self.set_speed(SPEEDS[min(max(i + direction, 0), len(SPEEDS) - 1)])
+
+    def seek(self, t: float):
+        self.t_sim = float(np.clip(t, 0.0, self.t_end))
+        self.seek_count += 1
+
+    def tick(self, wall_dt: float):
+        if not self.playing:
+            return
+        self.t_sim = min(self.t_end, self.t_sim + max(wall_dt, 0.0) * self.speed)
+        if self.t_sim >= self.t_end:
+            self.playing = False
 
 
 class _Blitter:
@@ -397,6 +542,10 @@ class graphical_interface:
       "map"   : fenêtre de la carte, dans le processus principal ; lance le processus du panneau ;
       "panel" : fenêtre du panneau, dans le processus enfant (alimentée par une file de snapshots).
 
+    Mode REPLAY (from_csv=True, ou replay=ReplaySource) : le run enregistré est relu avec une barre de
+    lecture (play/pause, seek, vitesse). La pause fige alors le curseur temporel. Avec SEPARATE_PANEL, la
+    carte pilote le curseur et le processus du panneau relit le même run et suit ce curseur.
+
     Le mode du panneau (GCS / SIM DEBUG) est partagé entre les deux fenêtres : en SIM DEBUG, la carte
     n'affiche plus que l'USV sélectionné, centré, avec ses vecteurs cinématiques et dynamiques.
 
@@ -406,16 +555,31 @@ class graphical_interface:
     VIEWS = {"terrain": "Terrain (SDF)", "costmap": "Costmap"}
     GAUGE = (0.42, 0.45, 0.54, 0.28)      # x, y, largeur, hauteur de la jauge (coordonnées de l'axe)
     # artistes « carte normale » d'un USV (masqués en SIM DEBUG)
-    NORMAL_ARTISTS = ("arrow", "est_arrow", "des_arrow", "trail", "path", "estimate", "target", "target_label")
+    NORMAL_ARTISTS = ("arrow", "est_arrow", "des_arrow", "trail", "path", "estimate", "target", "target_label",
+                      "eta")
     # parmi eux, ceux dont la visibilité n'est PAS recalculée à chaque image (à rétablir au réaffichage)
     STATIC_ARTISTS = ("arrow", "trail", "path", "estimate", "target")
 
     def __init__(self, parameters: dict,
                  get_static_snapshot: Callable[[], dict],
                  get_dynamic_snapshot: Callable[[], dict],
+                 from_csv: bool = False, run_dir=None, replay: ReplaySource | None = None,
                  _role: str = None, _ipc: tuple = None, _colors: dict = None):
         # (_role, _ipc, _colors : usage interne, pour le processus du panneau)
-        if _role is not None:
+        if replay is None and from_csv:            # run_dir=None : le run le plus récent de log/
+            run_dir = Path(run_dir) if run_dir else latest_run()
+            static = get_static_snapshot() if get_static_snapshot else read_static(run_dir)
+            replay = ReplaySource(static, *read_frames(run_dir))
+            replay.play()
+        self.replay = replay
+        self._replay_src = (Path(run_dir) if run_dir else None)    # dossier du run (relu par le processus du panneau)
+
+        if replay is not None:
+            get_dynamic_snapshot = replay.dynamic
+            get_static_snapshot = get_static_snapshot or replay.static
+            # replay : le curseur vit dans la carte ; le panneau (autre processus) le suit, voir _panel_replay_sync
+            self.role = _role or ("map" if SEPARATE_PANEL else "all")
+        elif _role is not None:
             self.role = _role
         elif SEPARATE_PANEL:
             self.role = "map"
@@ -430,6 +594,9 @@ class graphical_interface:
         default_panel = PANEL_FPS_SEPARATE if self.role in ("map", "panel") else PANEL_FPS
         self.panel_dt = 1.0 / parameters.get("panel_fps", default_panel)
         self._last_panel_t = 0.0                  # (rôle "all") dernier rafraîchissement du panneau
+        self._sent_replay = None                  # dernier état de lecture envoyé au panneau (rôle "map")
+        self._rp_seen_seek = None                 # (rôle "panel") dernier seek traité
+        self._rp_last_i = -1                      # (rôle "panel") dernière frame traitée
 
         self.get_static_snapshot = get_static_snapshot
         _raw_dynamic = get_dynamic_snapshot
@@ -476,9 +643,21 @@ class graphical_interface:
         if _ipc is not None:
             self._q_in, self._q_out = _ipc
 
+        self.vehicle: dict = {}                   # dimensions et limites (snapshot statique), lues par setup
+
         self.setup()
         if self.role == "map":
             self._spawn_panel(self.get_dynamic_snapshot())
+
+    # ------------------------------------------------------------ état de pause
+    @property
+    def paused(self) -> bool:
+        """En replay, l'unique état de pause est celui du ReplaySource."""
+        return self._paused if self.replay is None else not self.replay.playing
+
+    @paused.setter
+    def paused(self, value: bool):
+        self._paused = bool(value)
 
     # ------------------------------------------------------------ mode SIM DEBUG de la carte
     @property
@@ -506,6 +685,11 @@ class graphical_interface:
             raise RuntimeError("No snapshot available: engine.prime() must publish snapshots "
                                "(publish=True) before the GUI is created.")
         assets = snap["assets"]
+        vehicle = self.get_static_snapshot().get("vehicle") or {}
+        missing = [k for k in ("length", "width", "T_max", "alpha_max", "prop_lever") if vehicle.get(k) is None]
+        if missing:
+            raise RuntimeError(f"Static snapshot: missing 'vehicle' value(s): {', '.join(missing)}")
+        self.vehicle = {k: float(v) for k, v in vehicle.items()}
 
         if self.role == "panel":                  # ---- fenêtre du panneau seule ----
             self.setup_display_panel()
@@ -522,6 +706,8 @@ class graphical_interface:
             self.setup_panel()
         for asset in assets:
             self.add_asset(asset)
+        if self.replay is not None:
+            self.setup_transport()
         self.set_view(self.current_view)
         self._hug_map()
         if self.debug_map:                        # démarrage direct en SIM DEBUG (DEFAULT_PANEL_MODE)
@@ -541,12 +727,13 @@ class graphical_interface:
         except Exception:
             pass
 
+        bottom = 0.04 + (TRANSPORT_H if self.replay is not None else 0.0)   # place de la barre de lecture
         if with_panel:
             outer = self.fig.add_gridspec(1, 2, width_ratios=[2.0, SIDE_WIDTH], wspace=0.06,
-                                          left=0.045, right=0.985, bottom=0.04, top=0.945)
+                                          left=0.045, right=0.985, bottom=bottom, top=0.945)
             self._side = outer[0, 1]              # panneau latéral : une seule carte, celle de l'USV sélectionné
         else:
-            outer = self.fig.add_gridspec(1, 1, left=0.075, right=0.985, bottom=0.04, top=0.945)
+            outer = self.fig.add_gridspec(1, 1, left=0.075, right=0.985, bottom=bottom, top=0.945)
         left = outer[0, 0].subgridspec(3, 1, height_ratios=[0.6, 10.0, 1.7], hspace=0.0)
         self.ax_map = self.fig.add_subplot(left[1, 0])
         self.ax_map.set_facecolor(BG_AXES)
@@ -722,35 +909,96 @@ class graphical_interface:
              ("des_arrow",)),
             (Line2D([], [], ls="-", color=grey, label="Travelled path"), ("trail",)),
             (Line2D([], [], ls="--", color=grey, label="Planned path"), ("path",)),
+            (Line2D([], [], marker="D", ls="", markerfacecolor="none", markeredgecolor=TARGET,
+                    label="Desired position η"), ("eta",)),
         ]
-        self.leg_map = self.ax_leg.legend(handles=[h for h, _ in map_entries], loc="upper left", ncol=3,
+        self.leg_map = self.ax_leg.legend(handles=[h for h, _ in map_entries], loc="upper left", ncol=4,
                                           mode="expand", borderaxespad=0.0, columnspacing=1.0,
                                           handletextpad=0.6, labelspacing=0.6, fontsize=10,
                                           facecolor=BTN_OFF, edgecolor=BORDER, labelcolor=TEXT)
         self.ax_leg.add_artist(self.leg_map)        # conservée quand la 2e légende remplace ax.legend_
         self._arm_legend(self.leg_map, map_entries)
 
-        dbg_entries = [   # remplissage par colonnes : 1 vitesses, 2 estimation / cap / lacet, 3-4 forces
+        dbg_entries = [   # remplissage par colonnes : 1 vitesses, 2 consignes / lacet, 3 forces, 4 propulseur
             (Line2D([], [], color=V_U, lw=3, label="u  surge velocity"), ("u",)),
             (Line2D([], [], color=V_V, lw=3, label="v  sway velocity"), ("v",)),
             (Line2D([], [], color=V_SOG, lw=3.5, label="SOG  velocity over ground"), ("sog",)),
             (Line2D([], [], color=V_EST, lw=2.5, ls=":", label="V̂  estimated velocity"), ("vest",)),
             (Line2D([], [], color=TARGET, lw=3, label="ψ des  desired heading"), ("des",)),
+            (Line2D([], [], color=TARGET, lw=2.5, ls=":", label="ν des  desired velocity"), ("nudes",)),
+            (Line2D([], [], color=TARGET, lw=2, ls="--", label="r des  (arc)"), ("rd_arc", "rd_head")),
             (Line2D([], [], color=V_R, lw=3, label="r  yaw rate (arc)"), ("r_arc", "r_head")),
             (Line2D([], [], color=F_PROP, lw=3, label="Propulsion force"), ("P",)),
             (Line2D([], [], color=F_HYDRO, lw=3, label="Hydro force"), ("H",)),
             (Line2D([], [], color=F_COR, lw=3, label="Coriolis force"), ("C",)),
             (Line2D([], [], color=F_TOT, lw=3, ls="--", label="Total = Prop + Hydro + Coriolis"), ("T",)),
-            (Line2D([], [], color=THR_L, lw=3, label="Tl / Tr  thrust (at motors)"), ("Tl", "Tr")),
+            (Line2D([], [], color=THR_COLOR, lw=3, label="Thrust (applied)"), ("thr",)),
+            (Line2D([], [], color=TARGET, lw=1.2, ls=":", label="Thrust (cmd)"), ("thr_cmd",)),
             (Line2D([], [], color=F_TOT, lw=2, ls="--", label="N  = Prop + Hydro + Coriolis (arc)"),
              ("N_arc", "N_head")),
         ]
+        if not SHOW_NU_TAU_DES:
+            dbg_entries = [(h, k) for h, k in dbg_entries if k[0] not in ("nudes", "rd_arc")]
         self.leg_dbg = self.ax_leg.legend(handles=[h for h, _ in dbg_entries], loc="upper left", ncol=4,
                                           mode="expand", borderaxespad=0.0, columnspacing=1.0,
-                                          handletextpad=0.6, labelspacing=0.6, fontsize=9,
+                                          handletextpad=0.6, labelspacing=0.35, fontsize=8.5,
                                           facecolor=BTN_OFF, edgecolor=BORDER, labelcolor=TEXT)
         self._arm_legend(self.leg_dbg, dbg_entries)
         self.leg_dbg.set_visible(False)
+
+    def setup_transport(self):
+        """Barre de lecture (replay) dessinée à la main : le fond est statique (cache du blitter), le bouton,
+        le marqueur, le temps et les vitesses sont animés. Position fixée par _hug_map."""
+        self._wall = None               # horloge murale du dernier tick
+        self._dragging = False
+        self._seen_seek = None          # None : reconstruction forcée au prochain tick
+        self._seen_playing = None
+        self._last_i = -1
+        for key in ("keymap.back", "keymap.forward"):       # les flèches servent au seek
+            plt.rcParams[key] = [k for k in plt.rcParams[key] if k not in ("left", "right")]
+
+        ax = self.ax_transport = self.fig.add_axes([0.0, 0.0, 0.5, TRANSPORT_AXIS_H])
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_facecolor(BG_CARD)
+        for sp in ax.spines.values():
+            sp.set_color(BORDER)
+
+        x0, x1 = BAR_ZONE
+        ax.add_patch(Rectangle((x0, 0.40), x1 - x0, 0.26, facecolor=GAUGE_BG, edgecolor=BORDER))
+        for x in np.linspace(x0, x1, 11):
+            ax.plot([x, x], [0.12, 0.30], color=BORDER, lw=1)
+
+        def box(x, w):
+            patch = ax.add_patch(Rectangle((x, 0.10), w, 0.80, facecolor=BTN_OFF, edgecolor=BORDER, zorder=2))
+            self.blitter.add(patch)
+            return patch
+
+        def text(x, s="", **kw):
+            t = ax.text(x, 0.5, s, ha="center", va="center", color=TEXT, zorder=4, **kw)
+            self.blitter.add(t)
+            return t
+
+        self._play_box = box(PLAY_ZONE[0], PLAY_ZONE[1] - PLAY_ZONE[0])
+        self._play_text = text(sum(PLAY_ZONE) / 2, fontsize=9)
+        self._fill = ax.add_patch(Rectangle((x0, 0.40), 0.0, 0.26, facecolor=BTN_ON, edgecolor="none", zorder=2))
+        self.blitter.add(self._fill)
+        self._marker, = ax.plot([x0], [0.53], "o", color=TARGET, markersize=10, zorder=3)
+        self.blitter.add(self._marker)
+        self._time_text = text((x1 + SPEED_X0) / 2, fontsize=10, family="monospace")
+        self._speed_boxes = []
+        for i, s in enumerate(SPEEDS):
+            x = SPEED_X0 + i * SPEED_STEP
+            self._speed_boxes.append(box(x, SPEED_W))
+            text(x + SPEED_W / 2, f"{s:g}×", fontsize=9)
+        self._refresh_transport()
+
+        canvas = self.fig.canvas
+        canvas.mpl_connect("button_press_event", self._on_transport_press)
+        canvas.mpl_connect("motion_notify_event", self._on_transport_motion)
+        canvas.mpl_connect("button_release_event", self._on_transport_release)
 
     # ------------------------------------------------------------ légende interactive
     def _arm_legend(self, leg, entries: list):
@@ -829,7 +1077,10 @@ class graphical_interface:
         self.ax_zoom.set_position([x, y_top, vw, BUTTON_H])
         x += vw + gap
         self.ax_clock.set_position([x, y_top, max(p.x1 - x, 0.01), BUTTON_H])
-        self.ax_leg.set_position([p.x0, p.y0 - 0.050 - LEGEND_H, p.width, LEGEND_H])
+        y_leg = p.y0 - 0.050 - LEGEND_H
+        self.ax_leg.set_position([p.x0, y_leg, p.width, LEGEND_H])
+        if self.replay is not None:                                # barre de lecture sous la légende
+            self.ax_transport.set_position([p.x0, y_leg - 0.008 - TRANSPORT_AXIS_H, p.width, TRANSPORT_AXIS_H])
 
     # ------------------------------------------------------------ panneau latéral
     def setup_panel(self):
@@ -1026,7 +1277,7 @@ class graphical_interface:
         Appelable aussi en cours de simulation."""
         slot = len(self.artists)
         color = color or ASSET_COLORS[slot % len(ASSET_COLORS)]
-        pose = asset["truth"]["pose"]
+        pose = {k: float(np.nan_to_num(x)) for k, x in _unpack(asset).pose.items()}   # création des artistes
         entry = {"color": color, "type": asset["type"]}
 
         if self.has_map:
@@ -1039,8 +1290,7 @@ class graphical_interface:
         if self.has_panel:
             entry.update({"hist": deque(), "dbg": deque(),
                           "dirty": set(),       # échelles élargies depuis le dernier rafraîchissement du panneau
-                          "lims": {"motor_lim": MOTOR_LIM, "thrust_lim": THRUST_LIM,
-                                   "speed_max": SPEED_MAX, "speed_lo": 0.0}})
+                          "lims": {"speed_max": SPEED_MAX, "speed_lo": 0.0}})
         self.artists[asset["id"]] = entry
         if self.selected_id is None:
             self.selected_id = asset["id"]
@@ -1068,8 +1318,10 @@ class graphical_interface:
         # jamais mis à jour) sort de la vue, ce qui arrive en vue de suivi zoomée.
         label = ax.annotate("", (0, 0), color=TARGET, fontsize=10, fontweight="bold", zorder=8,
                             annotation_clip=False, clip_on=True)
+        eta, = ax.plot([], [], "D", markerfacecolor="none", markeredgecolor=TARGET, markersize=8,
+                       markeredgewidth=1.6, zorder=8)
         arts = {"arrow": arrow, "est_arrow": est_arrow, "des_arrow": des_arrow, "trail": trail, "path": path,
-                "estimate": estimate, "target": target, "target_label": label}
+                "estimate": estimate, "target": target, "target_label": label, "eta": eta}
         for a in arts.values():
             self.blitter.add(a)
         return arts
@@ -1085,7 +1337,8 @@ class graphical_interface:
 
     def _make_debug_artists(self, ax, color: str) -> dict:
         """Artistes de la carte SIM DEBUG d'un USV : coque, vecteurs cinématiques (u, v, SOG, estimée, cap
-        désiré), forces (propulsion, hydro, Coriolis, total), poussées Tl / Tr et arcs de rotation (r, N).
+        désiré, ν_des), forces (propulsion, hydro, Coriolis, total), poussée appliquée / commandée et arcs de
+        rotation (r, r_des, N).
         Tous sont animés et invisibles tant que la carte n'est pas en mode SIM DEBUG."""
         hull = Polygon(np.zeros((5, 2)), closed=True, facecolor=color, edgecolor="white",
                        linewidth=1.4, alpha=0.95, zorder=7)
@@ -1101,14 +1354,17 @@ class graphical_interface:
             ("vest", V_EST, 1.8, ":", 10.0), ("des", TARGET, 2.2, "-", 10.0),
             ("P", F_PROP, 2.4, "-", 10.0), ("H", F_HYDRO, 2.4, "-", 10.0), ("C", F_COR, 2.4, "-", 10.0),
             ("T", F_TOT, 3.0, "--", 11.0),
-            ("Tl", THR_L, 3.0, "-", 10.0), ("Tr", THR_R, 3.0, "-", 10.0),
-            ("r_head", V_R, 2.2, "-", 10.0), ("N_head", F_TOT, 2.0, "--", 10.0),
+            ("thr", THR_COLOR, 3.4, "-", 11.2), ("thr_cmd", TARGET, 1.2, ":", 11.4),
+            ("nudes", TARGET, 2.0, ":", 11.3),
+            ("r_head", V_R, 2.2, "-", 10.0), ("rd_head", TARGET, 1.6, "-", 10.0),
+            ("N_head", F_TOT, 2.0, "--", 10.0),
         )
         for key, c, lw, ls, z in specs:
             arts[key] = self._new_arrow(ax, c, lw, ls, z)
         r_arc, = ax.plot([], [], "-", color=V_R, lw=2.2, zorder=9)
         n_arc, = ax.plot([], [], "--", color=F_TOT, lw=2.0, zorder=9)
-        for key, line in (("r_arc", r_arc), ("N_arc", n_arc)):
+        rd_arc, = ax.plot([], [], "--", color=TARGET, lw=1.6, zorder=9)
+        for key, line in (("r_arc", r_arc), ("N_arc", n_arc), ("rd_arc", rd_arc)):
             line.set_visible(False)
             self.blitter.add(line)
             arts[key] = line
@@ -1223,45 +1479,44 @@ class graphical_interface:
     def _make_body(self, color: str, lims: dict) -> dict:
         """Corps du panneau de l'USV sélectionné, de haut en bas :
           tableau de bord : ESTIMATED SPEED (bandeau pleine largeur : vitesse estimée + jauge)
-                            MISSION STATUS  | ERRORS   (cible, consignes | erreurs de suivi et d'estimation)
+                            MISSION STATUS  | ERRORS   (cible, η_des, ν_des | erreurs de suivi et d'estimation)
                             GROUND TRUTH    | BELIEF   (x, y, ψ, u, v, r, β | x̂, ŷ, ψ̂, û, v̂, r̂, β̂)
-          graphes         : [histogramme | historique 30 s] pour
-                            MOTOR COMMANDS (Ul, Ur), THRUST (Tl, Tr), SPEEDS (u, û, u_des).
+          graphes         : [instantané | historique 30 s] pour
+                            THRUST (T), AZIMUTH (α), SPEEDS (u, û, u_des).
         Les axes sont créés par _new_ax pour pouvoir être détruits au changement d'USV."""
         sc = self.ui_scale
         body = self.card[1].subgridspec(2, 1, height_ratios=[4.9, 4.5], hspace=0.13)
         dash = body[0].subgridspec(3, 2, height_ratios=[1.0, 1.75, 1.55], hspace=0.42, wspace=0.12)
-        graphs = body[1].subgridspec(3, 2, width_ratios=[1.0, 2.6], hspace=0.5, wspace=0.18)
+        graphs = body[1].subgridspec(3, 2, width_ratios=[1.0, 2.6], height_ratios=[0.85, 1.6, 0.85],
+                                     hspace=0.5, wspace=0.18)
 
         # ---------------- Dashboard ----------------
         ax_v = self._new_ax(dash[0, :])        # vitesse estimée + jauge (bandeau pleine largeur)
         ax_n = self._new_ax(dash[1, 0])        # mission : cible, consignes
-        ax_er = self._new_ax(dash[1, 1])       # erreurs : suivi + estimation
         ax_k = self._new_ax(dash[2, 0])        # vérité terrain (simulateur)
         ax_e = self._new_ax(dash[2, 1])        # croyance / estimation (brain)
         self._panel_style(ax_v, "ESTIMATED SPEED", color, sc, text=True)
         self._panel_style(ax_n, "MISSION STATUS", color, sc, text=True)
-        self._panel_style(ax_er, "ERRORS · tracking / estimation", color, sc, text=True)
         self._panel_style(ax_k, "GROUND TRUTH · body", color, sc, text=True)
         self._panel_style(ax_e, "BELIEF · brain", color, sc, text=True)
 
         # -- Speed: value, gauge, setpoint (bandeau horizontal)
-        tr = ax_v.transAxes
-        speed = ax_v.text(0.03, 0.55, "", transform=tr, color=TEXT, fontsize=26 * sc, fontweight="bold",
+        tax = ax_v.transAxes
+        speed = ax_v.text(0.03, 0.55, "", transform=tax, color=TEXT, fontsize=26 * sc, fontweight="bold",
                           family="monospace", va="center")
-        speed_kn = ax_v.text(0.37, 0.55, "", transform=tr, color=TEXT_DIM, fontsize=13 * sc,
+        speed_kn = ax_v.text(0.37, 0.55, "", transform=tax, color=TEXT_DIM, fontsize=13 * sc,
                              family="monospace", ha="right", va="center")
         gx, gy, gw, gh = self.GAUGE
-        gauge_lbl = ax_v.text(gx, gy - 0.09, "", transform=tr, color=TEXT_DIM, fontsize=10.5 * sc,
+        gauge_lbl = ax_v.text(gx, gy - 0.09, "", transform=tax, color=TEXT_DIM, fontsize=10.5 * sc,
                               family="monospace", va="top")
-        gauge_scale = ax_v.text(gx + gw, gy - 0.09, "", transform=tr, color=TEXT_DIM, fontsize=10.5 * sc,
+        gauge_scale = ax_v.text(gx + gw, gy - 0.09, "", transform=tax, color=TEXT_DIM, fontsize=10.5 * sc,
                                 family="monospace", ha="right", va="top")
-        ax_v.add_patch(Rectangle((gx, gy), gw, gh, transform=tr, facecolor=GAUGE_BG,
+        ax_v.add_patch(Rectangle((gx, gy), gw, gh, transform=tax, facecolor=GAUGE_BG,
                                  edgecolor=BORDER, lw=0.8, zorder=2))
-        gauge_fill = ax_v.add_patch(Rectangle((gx, gy), 0.0, gh, transform=tr,
+        gauge_fill = ax_v.add_patch(Rectangle((gx, gy), 0.0, gh, transform=tax,
                                               facecolor=color, edgecolor="none", zorder=3))
         gauge_sp, = ax_v.plot([gx, gx], [gy - 0.07, gy + gh + 0.07], color=TARGET, lw=2.5,
-                              transform=tr, zorder=5, solid_capstyle="butt")
+                              transform=tax, zorder=5, solid_capstyle="butt")
         gauge_sp.set_visible(False)
 
         # -- Text sections: (variable, meaning) -> value
@@ -1269,18 +1524,13 @@ class graphical_interface:
             ("WP", "Waypoint (cur / total)"),
             (r"$x_t,\ y_t$", "Target position"),
             (r"$d_t$", "Distance to target"),
-            (r"$\psi_{des}$", "Desired heading"),
-            (r"$u_{des}$", "Desired speed"),
-        ], sc)
-        rows_er = self._make_rows(ax_er, [
-            (r"$\psi_{des}-\hat{\psi}$", "Heading (tracking)"),
-            (r"$u_{des}-\hat{u}$", "Speed (tracking)"),
-            (r"$\Vert\hat{p}-p\Vert$", "Position (estim.)"),
-            (r"$\hat{\psi}-\psi$", "Heading (estim.)"),
-            (r"$\hat{u}-u$", "Surge speed (estim.)"),
-            (r"$\hat{v}-v$", "Sway speed (estim.)"),
-            (r"$\hat{r}-r$", "Yaw rate (estim.)"),
-        ], sc, meaning_x=0.33)
+            (r"$x_d,\ y_d$", "η des position"),
+            (r"$\psi_{des}$", "η des heading"),
+        ] + ([(r"$\nu_{des}$", "ν des (u, v, r)")] if SHOW_NU_TAU_DES else []), sc)
+        rows_er = self._make_table(
+            dash[1, 1], "ERRORS · tracking / estimation", ["des − est", "est − true"],
+            ["Position [m]", "Heading ψ [°]", "Surge u [m/s]", "Sway v [m/s]", "Yaw r [°/s]"],
+            color, label_w=0.38, note="Tracking: η (position, ψ)" + (" · ν (u, v, r)" if SHOW_NU_TAU_DES else ""))
         rows_k = self._make_rows(ax_k, [
             (r"$x,\ y$", "Position"),
             (r"$\psi$", "Heading"),
@@ -1298,49 +1548,90 @@ class graphical_interface:
             (r"$\hat{\beta}$", "Drift angle"),
         ], sc)
 
-        # ---------------- Graphs: histograms (left) ----------------
-        ax_cm = self._new_ax(graphs[0, 0])
-        ax_tm = self._new_ax(graphs[1, 0])
+        # ---------------- Graphs: instantaneous values (left) ----------------
+        ax_tm = self._new_ax(graphs[0, 0])
+        ax_am = self._new_ax(graphs[1, 0])
         ax_sm = self._new_ax(graphs[2, 0])
-        ml, tl_ = lims["motor_lim"], lims["thrust_lim"]
+        t_max = self.vehicle["T_max"]                       # échelles fixes : pas d'auto-élargissement
+        a_max = np.degrees(self.vehicle["alpha_max"])
 
-        motor_bars, motor_texts, _ = self._make_bars(
-            ax_cm, "MOTOR COMMANDS", ["L·Ul", "R·Ur"], [CMD_L, CMD_R],
-            (-ml * BAR_HEADROOM, ml * BAR_HEADROOM), color, sc)
+        # -- barre T ∈ [0, T_max], commande en marqueur
         thrust_bars, thrust_texts, thrust_title = self._make_bars(
-            ax_tm, "THRUST", ["L·Tl", "R·Tr"], [THR_L, THR_R],
-            (-tl_ * BAR_HEADROOM, tl_ * BAR_HEADROOM), color, sc)
+            ax_tm, "THRUST", ["T"], [THR_COLOR], (0.0, t_max * BAR_HEADROOM), color, sc)
+        ax_tm.set_xlim(-0.8, 0.8)
+        ax_tm.axhline(t_max, color=BAD_COLOR, lw=1.0, ls=":")
+        thrust_cmd, = ax_tm.plot([], [], color=TARGET, lw=2.5, zorder=6, solid_capstyle="butt")
+
+        # -- jauge α : cadran vu de dessus (haut = axe longitudinal, α positif antihoraire)
+        self._panel_style(ax_am, "AZIMUTH α · ψ err", color, sc, text=True)
+        card_a = ax_am                                      # textes dans les marges du cadre
+        ax_am = card_a.inset_axes([0.0, 0.01, 1.0, 0.98])   # repère carré dans le cadre (détruit avec lui)
+        ax_am.set_axis_off()
+        ax_am.set_xlim(-1.75, 1.75)
+        ax_am.set_ylim(-1.75, 1.75)
+        ax_am.set_aspect("equal", adjustable="box")
+        # -- cercle trigonométrique 360° : ψ_des - ψ̂ (0° = haut, positif antihoraire, comme α)
+        th = np.linspace(0.0, 2.0 * np.pi, 181)
+        ax_am.plot(1.38 * np.cos(th), 1.38 * np.sin(th), color=BORDER, lw=1.0, zorder=1)
+        for ang, lbl in ((0, "0°"), (90, "+90"), (180, "180"), (-90, "−90")):
+            c, s_ = np.cos(np.radians(90 + ang)), np.sin(np.radians(90 + ang))
+            ax_am.plot([1.32 * c, 1.44 * c], [1.32 * s_, 1.44 * s_], color=TEXT_DIM, lw=1.0, zorder=2)
+            ax_am.text(1.62 * c, 1.62 * s_, lbl, color=TEXT_DIM, fontsize=6.5 * sc, ha="center", va="center")
+        psi_arc, = ax_am.plot([], [], color=PSI_ERR_COLOR, lw=2.6, zorder=4, solid_capstyle="butt")
+        psi_ray, = ax_am.plot([], [], color=PSI_ERR_COLOR, lw=1.0, ls="--", zorder=4)
+        psi_dot, = ax_am.plot([], [], "o", color=PSI_ERR_COLOR, markersize=6, zorder=7)
+        psi_mirror, = ax_am.plot([], [], "o", color=PSI_ERR_COLOR, markersize=6, zorder=6,      # -ψ err (repère
+                                 alpha=0.25, markeredgewidth=0)                                # pour la commande)
+        psi_mirror_ray, = ax_am.plot([], [], color=PSI_ERR_COLOR, lw=1.0, ls="--", zorder=4, alpha=0.25)
+        ax_am.add_patch(Wedge((0, 0), 1.0, 90.0 - a_max, 90.0 + a_max, width=0.28,
+                              facecolor=GAUGE_BG, edgecolor=BORDER, lw=0.8, zorder=2))
+        alpha_fill = ax_am.add_patch(Wedge((0, 0), 1.0, 90.0, 90.0, width=0.28,
+                                           facecolor=ALPHA_COLOR, edgecolor="none", alpha=0.6, zorder=3))
+        ax_am.plot([0, 0], [0.66, 1.08], color=TEXT_DIM, lw=1.0, zorder=4)
+        for ang, lbl in ((a_max, f"+{a_max:.0f}°"), (-a_max, f"−{a_max:.0f}°")):
+            th = np.radians(90.0 + ang)
+            ax_am.text(1.17 * np.cos(th), 1.17 * np.sin(th), lbl, color=TEXT_DIM, fontsize=8 * sc,
+                       ha="center", va="center")
+        alpha_needle, = ax_am.plot([], [], color=ALPHA_COLOR, lw=3, zorder=5, solid_capstyle="round")
+        alpha_cmd, = ax_am.plot([], [], color=TARGET, lw=2.5, zorder=6, solid_capstyle="butt")
+        alpha_text = card_a.text(0.025, 0.04, "", transform=card_a.transAxes, color=TEXT, fontsize=8 * sc,
+                                 family="monospace", ha="left", va="bottom")
+        psi_text = card_a.text(0.975, 0.04, "", transform=card_a.transAxes, color=PSI_ERR_COLOR,
+                               fontsize=8 * sc, family="monospace", ha="right", va="bottom")
+
         vel_bars, vel_texts, _ = self._make_bars(
-            ax_sm, "SPEEDS (m/s)", [r"$u$", r"$\hat{u}$", r"$u_{des}$"], [color, TEXT, TARGET],
+            ax_sm, "SPEEDS (m/s)", [r"$u$", r"$\hat{u}$", r"$u_{des}$"][:2 + SHOW_NU_TAU_DES], [color, TEXT, TARGET][:2 + SHOW_NU_TAU_DES],
             self._speed_bar_ylim(lims), color, sc)
 
         # ---------------- Graphs: sliding histories (right) ----------------
-        ax_c = self._new_ax(graphs[0, 1])
-        ax_t = self._new_ax(graphs[1, 1], sharex=ax_c)
-        ax_s = self._new_ax(graphs[2, 1], sharex=ax_c)
-        self._make_history(ax_c, f"Motor commands Ul / Ur · {HISTORY_S:g} s", color, sc,
-                           (-ml * 1.08, ml * 1.08))
-        self._make_history(ax_t, f"Thrust Tl / Tr ({THRUST_UNIT}) · {HISTORY_S:g} s", color, sc,
-                           (-tl_ * 1.08, tl_ * 1.08))
+        ax_ht = self._new_ax(graphs[0, 1])
+        ax_ha = self._new_ax(graphs[1, 1], sharex=ax_ht)
+        ax_s = self._new_ax(graphs[2, 1], sharex=ax_ht)
+        self._make_history(ax_ht, f"Thrust T ({THRUST_UNIT}) · {HISTORY_S:g} s", color, sc,
+                           (-0.06 * t_max, 1.45 * t_max))
+        self._make_history(ax_ha, f"Azimuth α (°) · {HISTORY_S:g} s", color, sc, (-1.15 * a_max, 1.7 * a_max))
         self._make_history(ax_s, f"Speeds (m/s) · {HISTORY_S:g} s", color, sc,
                            self._speed_ylim(lims))
-        ax_c.set_xlim(-HISTORY_S, 0)
-        ax_c.set_xticks(np.linspace(-HISTORY_S, 0, 7))
-        ax_c.tick_params(labelbottom=False)         # l'axe des temps n'est écrit que sur le graphe du bas
-        ax_t.tick_params(labelbottom=False)
+        ax_ht.set_xlim(-HISTORY_S, 0)
+        ax_ht.set_xticks(np.linspace(-HISTORY_S, 0, 7))
+        ax_ht.tick_params(labelbottom=False)        # l'axe des temps n'est écrit que sur le graphe du bas
+        ax_ha.tick_params(labelbottom=False)
         ax_s.set_xlabel("time (s)", color=TEXT_DIM, fontsize=8.5 * sc, labelpad=1)
-        for ax in (ax_c, ax_t):
-            ax.axhline(0, color=TEXT, lw=0.8, alpha=0.6)
+        for ax, level in ((ax_ht, 0.0), (ax_ht, t_max), (ax_ha, a_max), (ax_ha, -a_max)):
+            ax.axhline(level, color=BORDER, lw=0.8, ls=":")
+        ax_ha.axhline(0, color=TEXT, lw=0.8, alpha=0.6)
 
-        line_ul, = ax_c.plot([], [], color=CMD_L, lw=1.4, label="Ul (L)")
-        line_ur, = ax_c.plot([], [], color=CMD_R, lw=1.4, label="Ur (R)")
-        line_tl, = ax_t.plot([], [], color=THR_L, lw=1.4, label="Tl (L)")
-        line_tr, = ax_t.plot([], [], color=THR_R, lw=1.4, label="Tr (R)")
+        line_tc, = ax_ht.plot([], [], color=TARGET, lw=1.3, ls="--", label="cmd")
+        line_t, = ax_ht.plot([], [], color=THR_COLOR, lw=1.6, label="applied")
+        line_ac, = ax_ha.plot([], [], color=TARGET, lw=1.3, ls="--", label="cmd")
+        line_a, = ax_ha.plot([], [], color=ALPHA_COLOR, lw=1.6, label="applied")
+        line_tc.set_zorder(3)                        # la commande reste visible par-dessus l'appliqué
+        line_ac.set_zorder(3)
         line_u, = ax_s.plot([], [], color=color, lw=1.8, label=r"$u$ true")
         line_est, = ax_s.plot([], [], color=TEXT, lw=1.2, ls=":", label=r"$\hat{u}$ estimated")
         line_sp, = ax_s.plot([], [], color=TARGET, lw=1.3, ls="--", drawstyle="steps-post",
-                             label=r"$u_{des}$ desired")
-        for ax, ncol in ((ax_c, 2), (ax_t, 2), (ax_s, 3)):
+                             label=r"$u_{des}$ desired" if SHOW_NU_TAU_DES else "_nolegend_")
+        for ax, ncol in ((ax_ht, 2), (ax_ha, 2), (ax_s, 3)):
             ax.legend(loc="upper left", ncol=ncol, fontsize=8.5 * sc, frameon=True, facecolor=BG_CARD,
                       edgecolor="none", framealpha=0.7, labelcolor=TEXT, borderaxespad=0.2,
                       handlelength=1.4, columnspacing=1.0)
@@ -1349,12 +1640,12 @@ class graphical_interface:
                 "gauge_fill": gauge_fill, "gauge_sp": gauge_sp,
                 "gauge_lbl": gauge_lbl, "gauge_scale": gauge_scale,
                 "rows_n": rows_n, "rows_er": rows_er, "rows_k": rows_k, "rows_e": rows_e,
-                "ax_motor": ax_cm, "motor_bars": motor_bars, "motor_texts": motor_texts,
-                "ax_thrust": ax_tm, "thrust_bars": thrust_bars, "thrust_texts": thrust_texts,
-                "thrust_title": thrust_title,
-                "ax_vbars": ax_sm, "vel_bars": vel_bars, "vel_texts": vel_texts,
-                "ax_cmd": ax_c, "ax_thr": ax_t, "ax_speed": ax_s,
-                "line_ul": line_ul, "line_ur": line_ur, "line_tl": line_tl, "line_tr": line_tr,
+                "thrust_bars": thrust_bars, "thrust_texts": thrust_texts, "thrust_title": thrust_title,
+                "thrust_cmd": thrust_cmd, "alpha_fill": alpha_fill, "alpha_needle": alpha_needle,
+                "alpha_cmd": alpha_cmd, "alpha_text": alpha_text,
+                "psi_arc": psi_arc, "psi_ray": psi_ray, "psi_dot": psi_dot, "psi_mirror": psi_mirror, "psi_mirror_ray": psi_mirror_ray, "psi_text": psi_text,
+                "ax_vbars": ax_sm, "vel_bars": vel_bars, "vel_texts": vel_texts, "ax_speed": ax_s,
+                "line_tc": line_tc, "line_t": line_t, "line_ac": line_ac, "line_a": line_a,
                 "line_u": line_u, "line_est": line_est, "line_sp": line_sp}
 
     # ------------------------------------------------------------ corps du panneau : SIM DEBUG
@@ -1400,11 +1691,11 @@ class graphical_interface:
         sc = self.ui_scale
         ratios = {"forces": [0.6, 1.8, 7.0],
                   "motion": [0.6, 2.4, 0.6, 5.6],
-                  "actuators": [0.6, 1.5, 1.05, 0.6, 5.4]}[page]
+                  "actuators": [0.6, 1.0, 1.35, 1.35, 1.35, 0.6, 4.2]}[page]
         grid = self.card[1].subgridspec(len(ratios), 1, height_ratios=ratios, hspace=0.24)
         p = {"page": page}
         p["status"] = self._make_strip(grid[0], "SIMULATION", [
-            "tick k", "sim time", "dt", "real-time ×", "clearance", "motor cmd", "thrust"], color)
+            "tick k", "sim time", "dt", "clearance", "thrust T", "angle α"], color)
 
         if page == "forces":
             p["forces"] = self._make_table(
@@ -1422,24 +1713,30 @@ class graphical_interface:
                 "SOG m/s", "COG °", "drift β °", "u / u_max", "turn radius", "position est. error"], color)
         else:
             p["act"] = self._make_table(
-                grid[1], "ACTUATOR CHAIN · command → thrust",
-                ["Motor cmd", "Thrust cmd [N]", "Thrust [N]", "Thrust − cmd"],
-                ["Left (L)", "Right (R)", "Sum L + R", "Diff R − L"], color)
-            p["ctl"] = self._make_table(
-                grid[2], "CONTROL LOOPS",
-                ["Desired", "Estimate", "Des. − est.", "Truth"],
-                ["Speed u [m/s]", "Heading ψ [°]"], color)
-            p["err"] = self._make_strip(grid[3], "ESTIMATION ERRORS · estimate − truth", [
+                grid[1], "ACTUATOR CHAIN · command → thruster",
+                ["Command", "Applied", "Applied − cmd", "% of limit"], ["T [N]", "α [°]"], color)
+            state_cols = ["Desired", "Estimate", "Des. − est.", "Truth"]
+            p["eta"] = self._make_table(grid[2], "CONTROL LOOPS · η (kinematic)", state_cols,
+                                        ["x [m]", "y [m]", "ψ [°]"], color)
+            p["nu"] = self._make_table(grid[3], "CONTROL LOOPS · ν (dynamic)", state_cols if SHOW_NU_TAU_DES else ["Estimate", "Truth"],
+                                       ["u [m/s]", "v [m/s]", "r [°/s]"], color)
+            tau_cols = (["τ desired", "T_prop realized", "Realized − des."] if SHOW_NU_TAU_DES
+                        else ["T_prop realized"])
+            p["tau"] = self._make_table(grid[4], "CONTROL LOOPS · τ", tau_cols,
+                                        ["X [N]", "Y [N]", "N [N·m]"], color)
+            p["err"] = self._make_strip(grid[5], "ESTIMATION ERRORS · estimate − truth", [
                 "position m", "heading °", "u m/s", "v m/s", "r °/s"], color)
 
         # ---------------- zone des graphes ----------------
         ncols, specs = _DEBUG_PLOTS[page]
-        graphs = grid[len(ratios) - 1].subgridspec(len(specs) // ncols, ncols, hspace=0.42, wspace=0.17)
+        nrows = (len(specs) + ncols - 1) // ncols
+        graphs = grid[len(ratios) - 1].subgridspec(nrows, ncols, hspace=0.42, wspace=0.17)
         p["plots"] = []
         first = None
         for i, (title, series, scale, floor) in enumerate(specs):
             row, col = divmod(i, ncols)
-            ax = self._new_ax(graphs[row, col], sharex=first)
+            alone = i == len(specs) - 1 and col == 0           # dernier graphe seul sur sa ligne
+            ax = self._new_ax(graphs[row, :] if alone else graphs[row, col], sharex=first)
             first = first or ax
             self._panel_style(ax, title, color, sc)
             ax.grid(True, linestyle="--", alpha=0.2, color="white")
@@ -1450,14 +1747,17 @@ class graphical_interface:
                      for field, label, c, ls in series]
             if scale != "angle":
                 ax.axhline(0, color=TEXT, lw=0.7, alpha=0.5)
-            if title == "Motor cmd":
-                for level in (-MOTOR_CMD_SAT, MOTOR_CMD_SAT):
+            if scale in ("thrust", "alpha"):        # échelle et butées lues dans « vehicle » (fixes)
+                lim = (self.vehicle["T_max"] if scale == "thrust" else np.degrees(self.vehicle["alpha_max"]))
+                lo = 0.0 if scale == "thrust" else -lim
+                for level in (lo, lim):
                     ax.axhline(level, color=BAD_COLOR, lw=1.0, ls=":")
+                ax.set_ylim(lo - 0.08 * lim, 1.12 * lim)
             if page != "forces" or i == 0:              # forces : même légende pour les 3 axes
                 ax.legend(loc="lower right", bbox_to_anchor=(1.0, 0.99), ncol=len(series),
                           fontsize=7.8 * sc, frameon=False, labelcolor=TEXT, borderaxespad=0.0,
                           handlelength=1.3, handletextpad=0.4, columnspacing=0.8)
-            if i >= len(specs) - ncols:
+            if row == nrows - 1:
                 ax.set_xlabel("time (s)", color=TEXT_DIM, fontsize=8 * sc, labelpad=1)
             else:
                 ax.tick_params(labelbottom=False)
@@ -1553,6 +1853,12 @@ class graphical_interface:
         d'être enregistrées pendant la pause. État partagé entre les deux fenêtres (notify=False pour un
         changement reçu de l'autre fenêtre)."""
         paused = bool(paused)
+        if self.replay is not None:                 # replay : la pause fige le CURSEUR (qui vit dans la carte)
+            if self.role == "panel":
+                self._send_to_map(("pause", paused))
+            else:
+                self._replay_set_paused(paused)
+            return
         if paused == self.paused:
             return
         self.paused = paused
@@ -1647,8 +1953,9 @@ class graphical_interface:
         snap = snap or self._last_snap or self.get_dynamic_snapshot()
         if snap is None:
             return
-        pose = next((a["truth"]["pose"] for a in snap["assets"] if a["id"] == self.selected_id), None)
-        if pose is None:
+        asset = next((a for a in snap["assets"] if a["id"] == self.selected_id), None)
+        pose = None if asset is None else _unpack(asset).pose
+        if pose is None or not np.isfinite(pose["x"] + pose["y"]):
             return
         w = self._view_w()
         h = w * self.home_h / self.home_w
@@ -1677,6 +1984,9 @@ class graphical_interface:
         self.zoom_text.set_color(TEXT if centered else TEXT_DIM)
 
     def _on_key(self, event):
+        if self.replay is not None and (self._panel_replay_key(event.key) if self.role == "panel"
+                                        else self._replay_key(event.key)):
+            return
         if event.key == "tab" and self.selected_id is not None:     # raccourci : USV suivant (les 2 fenêtres)
             ids = list(self.artists)
             self.select_asset(ids[(ids.index(self.selected_id) + 1) % len(ids)])
@@ -1738,7 +2048,13 @@ class graphical_interface:
         ctx = mp.get_context("spawn")
         self._q_out = ctx.Queue(maxsize=IPC_QUEUE_MAX)      # carte -> panneau (snapshots, sélection, mode, arrêt)
         self._q_in = ctx.Queue()                            # panneau -> carte (sélection, mode)
-        params = {"panel_fps": 1.0 / self.panel_dt}
+        params = {"panel_fps": 1.0 / self.panel_dt,
+                  "vehicle": self.vehicle}             # le panneau n'a pas accès au snapshot statique
+        if self.replay is not None:                    # le panneau relit le run (pas de snapshots perdus en file)
+            if self._replay_src is not None:
+                params["replay"] = {"run_dir": str(self._replay_src)}
+            else:                                      # dossier inconnu : les frames sont copiées dans le processus
+                params["replay"] = {"frames": self.replay.frames, "times": self.replay.times}
         self._proc = ctx.Process(target=_panel_process_main, args=(self._q_out, self._q_in, params),
                                  daemon=True, name="usv-panel")
         self._proc.start()
@@ -1756,7 +2072,7 @@ class graphical_interface:
                 print(f"[GUI] panel process stopped (exit code {self._proc.exitcode}): the map keeps running alone.")
             return
         payload = {"time": snap["time"], "k": snap.get("k"),
-                   "dt": snap.get("dt"), "timing": snap.get("timing"),
+                   "dt": snap.get("dt"),
                    "assets": [_light_asset(a) for a in snap["assets"]]}
         colors = {aid: e["color"] for aid, e in self.artists.items()}
         try:
@@ -1780,6 +2096,15 @@ class graphical_interface:
                 self.set_panel_mode(msg[1], notify=False)
             elif msg[0] == "pause":
                 self.set_paused(msg[1], notify=False)
+            elif msg[0] == "replay_key" and self.replay is not None:
+                self._replay_key(msg[1])
+
+    def _send_to_map(self, msg):
+        if self._q_out is not None:
+            try:
+                self._q_out.put_nowait(msg)
+            except queue.Full:
+                pass
 
     def _shutdown_panel(self):
         proc = self._proc
@@ -1827,6 +2152,7 @@ class graphical_interface:
         """Timer du panneau : vide la file (tous les snapshots reçus alimentent les historiques),
         puis ne redessine qu'une fois."""
         got = False
+        replay_state = None
         while True:
             try:
                 msg = self._q_in.get_nowait()
@@ -1842,12 +2168,184 @@ class graphical_interface:
                 self.set_panel_mode(msg[1], notify=False)
             elif kind == "pause":
                 self.set_paused(msg[1], notify=False)
+            elif kind == "replay":                      # position de lecture de la carte : seul le dernier compte
+                replay_state = msg[1:]
             elif kind == "quit":
                 self.timer.stop()
                 plt.close(self.fig)
                 return
+        if replay_state is not None and self.replay is not None:
+            got = self._panel_replay_sync(*replay_state) or got
         if got:
             self._panel_refresh()
+
+    # ------------------------------------------------------------ replay : barre de lecture
+    def _refresh_transport(self):
+        src = self.replay
+        x0, x1 = BAR_ZONE
+        x = x0 + (x1 - x0) * (src.t_sim / src.t_end if src.t_end > 0 else 0.0)
+        self._fill.set_width(x - x0)
+        self._marker.set_data([x], [0.53])
+        self._time_text.set_text(f"{src.t_sim:6.1f} / {src.t_end:.1f} s")
+        self._play_text.set_text("❚❚ Pause" if src.playing else "▶ Play")
+        self._play_box.set_facecolor(BTN_ON if src.playing else BTN_OFF)
+        for s, patch in zip(SPEEDS, self._speed_boxes):
+            patch.set_facecolor(BTN_ON if s == src.speed else BTN_OFF)
+
+    def _axis_x(self, event) -> float:
+        return float(self.ax_transport.transAxes.inverted().transform((event.x, event.y))[0])
+
+    def _seek_to_x(self, x: float):
+        x0, x1 = BAR_ZONE
+        self.replay.seek(float(np.clip((x - x0) / (x1 - x0), 0.0, 1.0)) * self.replay.t_end)
+
+    def _on_transport_press(self, event):
+        if event.inaxes is not self.ax_transport or event.button != 1:
+            return
+        x = self._axis_x(event)
+        if PLAY_ZONE[0] <= x <= PLAY_ZONE[1]:
+            self.set_paused(not self.paused)
+        elif BAR_ZONE[0] - 0.012 <= x <= BAR_ZONE[1] + 0.012:
+            self._dragging = True
+            self._seek_to_x(x)              # le redessin est fait au prochain tick du timer (coalescé)
+        else:
+            for i, s in enumerate(SPEEDS):
+                if 0.0 <= x - (SPEED_X0 + i * SPEED_STEP) <= SPEED_W:
+                    self.replay.set_speed(s)
+                    self._refresh_transport()
+                    self.blitter.update()
+
+    def _on_transport_motion(self, event):
+        # pendant un drag on suit la souris en pixels, même si elle sort de l'axe
+        if self._dragging and event.x is not None:
+            self._seek_to_x(self._axis_x(event))
+
+    def _on_transport_release(self, event):
+        if not self._dragging or event.button != 1:
+            return
+        self._dragging = False
+        self._seen_seek = None              # reconstruction finale, panneau compris
+
+    def _replay_key(self, key) -> bool:
+        src = self.replay
+        if key in ("left", "right"):
+            src.seek(src.t_sim + (SEEK_STEP if key == "right" else -SEEK_STEP))
+        elif key and key[-1] in "[]":       # tolère « ctrl+alt+[ » (AltGr sur AZERTY)
+            src.step_speed(1 if key[-1] == "]" else -1)
+        else:
+            return False
+        self._refresh_transport()
+        self.update()
+        self.blitter.update()
+        return True
+
+    def _replay_set_paused(self, paused: bool):
+        self.replay.pause() if paused else self.replay.play()
+        self.update()
+
+    # ------------------------------------------------------------ replay : lecture et historiques
+    def _replay_advance(self) -> bool:
+        """Appelée en tête de update(). True s'il y a une nouvelle frame à dessiner."""
+        src = self.replay
+        now = time.perf_counter()
+        wall_dt = 0.0 if self._wall is None else now - self._wall
+        self._wall = now
+        if not self._dragging:
+            src.tick(wall_dt)
+
+        i = src.k_index
+        forced = self._seen_seek is None
+        jumped = forced or (src.seek_count != self._seen_seek and i != self._last_i)
+        self._seen_seek = src.seek_count
+        changed = jumped or i != self._last_i
+        if jumped:
+            self._reset_history(src.t_sim)
+            # drag : panneau non redessiné (rendu complet trop lent) ; sinon redessin immédiat
+            self._last_panel_t = float("inf") if self._dragging else 0.0
+        elif changed:
+            for j in range(self._last_i + 1, i):    # frames sautées : historiques seulement
+                self._feed(src.frames[j])
+        self._last_i = i
+
+        self._refresh_transport()
+        if src.playing != self._seen_playing:
+            self._seen_playing = src.playing
+            self.clock.set_color(TEXT if src.playing else WARN_COLOR)
+            self._refresh_view_buttons()
+            if not src.playing and not self._dragging:
+                self._render_panel()
+                self._last_panel_t = 0.0
+            self.blitter.invalidate()
+        if self.role == "map":
+            self._send_replay_state()
+        return changed
+
+    def _send_replay_state(self):
+        """(rôle "map") Position de lecture envoyée au panneau, seulement quand elle change."""
+        src = self.replay
+        state = (src.k_index, src.seek_count, src.playing, src.speed)
+        if state == self._sent_replay or self._q_out is None:
+            return
+        try:
+            self._q_out.put_nowait(("replay", src.t_sim, src.seek_count, src.playing, src.speed))
+            self._sent_replay = state
+        except queue.Full:
+            pass                                    # réessayé au prochain tick : l'état est idempotent
+
+    def _panel_replay_key(self, key) -> bool:
+        """(rôle "panel") Flèches et [ ] : transmis à la carte, qui possède le curseur."""
+        if key in ("left", "right") or (key and key[-1] in "[]"):
+            self._send_to_map(("replay_key", key))
+            return True
+        return False
+
+    def _panel_replay_sync(self, t_sim: float, seek_count: int, playing: bool, speed: float) -> bool:
+        """(rôle "panel") Amène les historiques à la position de la carte : frames intermédiaires nourries une
+        à une (pas de trou dans les courbes), reconstruction complète après un seek. True si le panneau
+        a changé et doit être redessiné."""
+        src = self.replay
+        src.t_sim, src.playing, src.speed = t_sim, playing, speed
+        i = src.k_index
+        jumped = self._rp_seen_seek is None or seek_count != self._rp_seen_seek or i < self._rp_last_i
+        if not jumped and i == self._rp_last_i:
+            return False
+        if jumped:
+            self._reset_history(t_sim)                      # frames [début, i[
+            first = i
+        else:
+            first = self._rp_last_i + 1
+        for j in range(first, i + 1):
+            self._feed(src.frames[j])
+        src.seek_count = self._rp_seen_seek = seek_count
+        self._rp_last_i = i
+        self._last_snap = src.frames[i]
+        return True
+    def _feed(self, frame: dict, data: bool = True):
+        """Frame consommée sans être dessinée : trace carte, et historiques du panneau si data."""
+        _add_total_force(frame)
+        for asset in frame["assets"]:
+            entry = self.artists.get(asset["id"]) or self.add_asset(asset)
+            if self.has_map:
+                pose = _unpack(asset).pose
+                entry["history"].append((pose["x"], pose["y"]))
+            if data and self.has_panel:
+                self._update_data(entry, asset, frame["time"])
+
+    def _reset_history(self, t_target: float):
+        """Vide les historiques et les reconstruit jusqu'à la frame précédant t_target ; la frame
+        cible passe ensuite par le chemin normal de update(). Les artistes ne sont pas recréés."""
+        src = self.replay
+        end = src.index_at(t_target)
+        hist_start = int(np.searchsorted(src.times, src.times[end] - HISTORY_S))
+        for entry in self.artists.values():
+            for key in ("history", "hist", "dbg"):
+                if key in entry:                    # selon le rôle : carte (history) et / ou panneau (hist, dbg)
+                    entry[key].clear()
+        start = min(hist_start, max(0, end + 1 - TRAIL_LEN)) if self.has_map else hist_start
+        for i in range(start, end):
+            # au-delà de la fenêtre des graphes, seul le point de trace sert (seek plus rapide)
+            self._feed(src.frames[i], data=i >= hist_start)
+        self._last_k = None
 
     # ----------------------------------------------------------- update
     def run(self):
@@ -1868,6 +2366,8 @@ class graphical_interface:
     def update(self, _=None):
         if self.role == "map":
             self._poll_ipc()                        # sélection / mode choisis dans la fenêtre du panneau
+        if self.replay is not None and not self._replay_advance():
+            return
         snap = self.get_dynamic_snapshot()
         if snap is None:
             return
@@ -1879,13 +2379,13 @@ class graphical_interface:
                 return
             self._last_k = k
 
-        if self.paused:                             # affichage figé : on garde les données, pas le rendu
+        if self.paused and self.replay is None:                             # affichage figé : on garde les données, pas le rendu
             t_now = snap["time"]
             for asset in snap["assets"]:
                 entry = self.artists.get(asset["id"])
                 if entry is None:
                     entry = self.add_asset(asset)
-                pose = asset["truth"]["pose"]
+                pose = _unpack(asset).pose
                 entry.setdefault("held", []).append((pose["x"], pose["y"]))   # trace rattrapée à la reprise
                 if self.has_panel:
                     self._update_data(entry, asset, t_now)
@@ -1917,7 +2417,7 @@ class graphical_interface:
         if self._centered():                        # vue de suivi / SIM DEBUG : recentrage à chaque image
             self._apply_follow(snap)
 
-        if self.role == "map":
+        if self.role == "map" and self.replay is None:
             self._send_snapshot(snap)               # le panneau (autre processus) fait le reste
 
         if panel_due:
@@ -1940,10 +2440,12 @@ class graphical_interface:
             return
 
         est, tgt, psi_des = d.est, d.tgt, d.psi_des
-        path = d.path or []
 
-        entry["arrow"].set_position(_tail(pose))
-        entry["arrow"].xy = (pose["x"], pose["y"])
+        has_pose = bool(np.isfinite(pose["x"] + pose["y"] + pose["psi_rad"]))
+        entry["arrow"].set_visible(has_pose)
+        if has_pose:
+            entry["arrow"].set_position(_tail(pose))
+            entry["arrow"].xy = (pose["x"], pose["y"])
         has_xy = bool(np.isfinite(est["x"]) and np.isfinite(est["y"]))
         has_psi = has_xy and bool(np.isfinite(est["psi_rad"]))
         entry["est_arrow"].set_visible(has_psi)
@@ -1963,8 +2465,12 @@ class graphical_interface:
         else:
             entry["trail"].set_data([], [])
         entry["estimate"].set_data([est["x"]] if has_xy else [], [est["y"]] if has_xy else [])
-        entry["path"].set_data([p["x"] for p in path], [p["y"] for p in path])
-        if tgt is None:
+        # chemin mis en cache par (asset, plan.version) : la ligne n'est reconstruite qu'au changement de version
+        if "plan_version" not in entry or entry["plan_version"] != d.plan_version:
+            entry["plan_version"] = d.plan_version
+            path = d.path or []
+            entry["path"].set_data([_num(p.get("x")) for p in path], [_num(p.get("y")) for p in path])
+        if tgt is None or tgt.get("x") is None or tgt.get("y") is None:
             entry["target"].set_data([], [])
             entry["target_label"].set_visible(False)
         else:
@@ -1972,6 +2478,12 @@ class graphical_interface:
             entry["target_label"].set_text(f'TARGET {asset["id"]}')
             entry["target_label"].set_position((tgt["x"], tgt["y"] - 3))
             entry["target_label"].set_visible(True)
+        # η_des : marqueur discret, seulement si la position désirée diffère de la cible courante
+        ex, ey = d.eta_des["x"], d.eta_des["y"]
+        show_eta = bool(np.isfinite(ex + ey)) and (
+            tgt is None or not np.hypot(ex - _num(tgt.get("x")), ey - _num(tgt.get("y"))) <= ETA_DIFF_TOL)
+        entry["eta"].set_data([ex] if show_eta else [], [ey] if show_eta else [])
+        entry["eta"].set_visible(show_eta)
         self._apply_hidden_normal(entry)
 
     # ------------------------------------------------------- carte SIM DEBUG
@@ -2015,8 +2527,9 @@ class graphical_interface:
         sur lui (_apply_follow). Vecteurs :
           cinématique : u, v (v posée au bout de u), SOG = u + v, vitesse estimée (û, v̂), cap désiré ψ_des ;
                         arc de lacet r autour de la coque ;
+          consignes   : ν_des (u_des, v_des, repère corps) et arc r_des, masqués tant que nu_des est None ;
           dynamique   : forces propulsion / hydro / Coriolis / total (repère corps -> monde),
-                        poussées Tl / Tr aux moteurs, arc du moment de lacet N total.
+                        poussée appliquée et commandée à la poupe (ψ + α), arc du moment de lacet N total.
         Chaque groupe a sa propre échelle (affichée dans le bloc d'infos), suivie automatiquement.
         Les vecteurs masqués via la légende (self.hidden) sont forcés invisibles en fin de fonction ;
         leur échelle continue d'être suivie (les autres vecteurs gardent la même longueur)."""
@@ -2041,11 +2554,11 @@ class graphical_interface:
 
         # ---- coque (pointe vers l'avant) ----
         c, s = np.cos(psi_d), np.sin(psi_d)
-        half_l, half_w = DEBUG_HULL_L / 2.0, DEBUG_HULL_W / 2.0
+        half_l, half_w = self.vehicle["length"] / 2.0, self.vehicle["width"] / 2.0
         body = np.array([[half_l, 0.0], [half_l / 2.0, half_w], [-half_l, half_w],
                          [-half_l, -half_w], [half_l / 2.0, -half_w]])
         arts["hull"].set_xy(body @ np.array([[c, s], [-s, c]]) + (x0, y0))
-        arts["hull"].set_visible(True)
+        arts["hull"].set_visible(bool(np.isfinite(x0 + y0 + psi_d)))
 
         # ---- vitesses (échelle commune, en m/s) ----
         ux, uy = _rot(d.u, 0.0, psi_d)                        # avance
@@ -2056,7 +2569,8 @@ class graphical_interface:
             ex, ey = _rot(d.u_hat, d.v_hat if np.isfinite(d.v_hat) else 0.0, psi_hat + rot)
         else:
             ex = ey = np.nan
-        vel_cur = max((x for x in (np.hypot(sx, sy), abs(d.u), abs(d.v), np.hypot(ex, ey))
+        dx_u, dy_v = _rot(d.nu_des["u"], d.nu_des["v"], psi_d)     # ν_des (NaN -> flèche masquée)
+        vel_cur = max((x for x in (np.hypot(sx, sy), abs(d.u), abs(d.v), np.hypot(ex, ey), np.hypot(dx_u, dy_v))
                        if np.isfinite(x)), default=0.0)
         vpeak = self._track_peak(peaks, "vel", vel_cur, DEBUG_VEL_FLOOR)
         kv = lmax / vpeak
@@ -2064,6 +2578,7 @@ class graphical_interface:
         arrow(arts["v"], x0 + ux * kv, y0 + uy * kv, vx * kv, vy * kv, min_len)
         arrow(arts["sog"], x0, y0, sx * kv, sy * kv, min_len)
         arrow(arts["vest"], x0, y0, ex * kv, ey * kv, min_len)
+        arrow(arts["nudes"], x0, y0, dx_u * kv, dy_v * kv, min_len)
 
         # ---- cap désiré (longueur fixe) ----
         if d.psi_des is None:
@@ -2077,28 +2592,28 @@ class graphical_interface:
             fx = _dig(asset, f"debug.forces.{src}.X")
             fy = _dig(asset, f"debug.forces.{src}.Y")
             forces[key] = _rot(fx, fy, psi_d)
-        tl = _dig(asset, "debug.actuators.thrust.Tl")
-        tr = _dig(asset, "debug.actuators.thrust.Tr")
-        tl = tl if np.isfinite(tl) else d.tl                # repli sur la poussée de la vérité terrain
-        tr = tr if np.isfinite(tr) else d.tr
-        f_vals = [np.hypot(fx, fy) for fx, fy in forces.values()] + [abs(tl), abs(tr)]
+        f_vals = [np.hypot(fx, fy) for fx, fy in forces.values()] + [abs(d.T), abs(d.T_cmd)]
         fpeak = self._track_peak(peaks, "force", max((x for x in f_vals if np.isfinite(x)), default=0.0),
                                  DEBUG_FORCE_FLOOR)
         kf = lmax / fpeak
         for key, (fx, fy) in forces.items():
             arrow(arts[key], x0, y0, fx * kf, fy * kf, min_len)
-        for key, thrust, side in (("Tl", tl, 1.0), ("Tr", tr, -1.0)):     # flèches posées sur les moteurs (poupe)
-            mx, my = _rot(-half_l, side * MOTOR_Y_SIGN * half_w, psi_d)
-            tx, ty = _rot(thrust * kf, 0.0, psi_d)
+        # propulseur orientable : une seule poussée, ancrée en (-prop_lever, 0), dirigée à ψ + α
+        mx, my = _rot(-self.vehicle["prop_lever"], 0.0, psi_d)
+        for key, thrust, angle in (("thr", d.T, d.alpha), ("thr_cmd", d.T_cmd, d.alpha_cmd)):
+            tx, ty = _rot(thrust * kf, 0.0, psi_d + angle)
             arrow(arts[key], x0 + mx, y0 + my, tx, ty, min_len)
 
         # ---- arcs de rotation : vitesse de lacet r et moment de lacet total N ----
         n_tot = _dig(asset, "debug.forces.total.N")
-        rpeak = self._track_peak(peaks, "rate", abs(d.r), DEBUG_RATE_FLOOR)
+        r_des = d.nu_des["r"]
+        rpeak = self._track_peak(peaks, "rate", float(np.fmax(abs(d.r), abs(r_des))), DEBUG_RATE_FLOOR)
         npeak = self._track_peak(peaks, "moment", abs(n_tot), DEBUG_MOMENT_FLOOR)
-        radius = max(0.09 * span, 0.75 * DEBUG_HULL_L)
+        radius = max(0.09 * span, 0.75 * self.vehicle["length"])
         stern = psi_d + np.pi                                 # les arcs partent de la poupe, sens du lacet
         self._set_arc(arts["r_arc"], arts["r_head"], x0, y0, radius, stern, d.r / rpeak * DEBUG_ARC_SWEEP)
+        self._set_arc(arts["rd_arc"], arts["rd_head"], x0, y0, 1.15 * radius, stern,
+                      r_des / rpeak * DEBUG_ARC_SWEEP)
         self._set_arc(arts["N_arc"], arts["N_head"], x0, y0, 1.3 * radius, stern,
                       n_tot / npeak * DEBUG_ARC_SWEEP)
 
@@ -2130,9 +2645,11 @@ class graphical_interface:
 
         # ---- bloc d'informations : valeurs clés et échelles ----
         sog = float(np.hypot(d.u, d.v))
+        drift = _drift_deg(d.u, d.v) if np.isfinite(d.u + d.v) else np.nan
         self.dbg_info.set_text("\n".join((
             f'{entry["type"]} {asset["id"]} · SIM DEBUG' + (" · USV frame" if self.frame_on else ""),
-            f"ψ {np.degrees(psi) % 360.0:5.1f}°   SOG {sog:4.2f} m/s   β {_drift_deg(d.u, d.v):+5.1f}°",
+            f"ψ {_fmt(np.degrees(psi) % 360.0, '5.1f', '°')}   SOG {_fmt(sog, '4.2f', ' m/s')}"
+            f"   β {_fmt(drift, '+5.1f', '°')}",
             f"velocities : full length = {vpeak:.2f} m/s",
             f"forces     : full length = {fpeak:.1f} N",
             f"arcs ({np.degrees(DEBUG_ARC_SWEEP):.0f}°) : r = {np.degrees(rpeak):.1f} °/s,  N = {npeak:.1f} N·m")))
@@ -2142,21 +2659,14 @@ class graphical_interface:
         pour tous les USV, même quand le panneau n'est pas redessiné."""
         d = _unpack(asset)
         lims = entry["lims"]
-        changed = set()
-        peak = max(abs(d.ul), abs(d.ur))
-        if peak > lims["motor_lim"]:
-            lims["motor_lim"] = _nice(peak)
-            changed.add("motor")
-        peak = max(abs(d.tl), abs(d.tr))
-        if peak > lims["thrust_lim"]:
-            lims["thrust_lim"] = _nice(peak)
-            changed.add("thrust")
-        speeds = [x for x in (d.u, d.u_hat, d.sp) if x is not None and np.isfinite(x)]
+        changed = set()                                 # T et α ont des échelles fixes (« vehicle »)
+        u_des = d.nu_des["u"]
+        speeds = [x for x in (d.u, d.u_hat, u_des) if np.isfinite(x)]
         need = max(speeds, default=0.0)
         if need > lims["speed_max"]:
             lims["speed_max"] = _nice(need)
             changed.add("speed")
-        low = min((x for x in (d.u, d.u_hat) if np.isfinite(x)), default=0.0)
+        low = min(speeds, default=0.0)
         if low < lims["speed_lo"]:
             lims["speed_lo"] = -_nice(-low)
             changed.add("speed")
@@ -2165,7 +2675,7 @@ class graphical_interface:
         h = entry["hist"]
         if h and t_now < h[-1][0]:                      # simulation relancée : on repart de zéro
             h.clear()
-        h.append((t_now, d.ul, d.ur, d.tl, d.tr, d.u, d.u_hat, np.nan if d.sp is None else d.sp))
+        h.append((t_now, d.T, np.degrees(d.alpha), d.T_cmd, np.degrees(d.alpha_cmd), d.u, d.u_hat, u_des))
         while h[0][0] < t_now - HISTORY_S:
             h.popleft()
 
@@ -2186,9 +2696,10 @@ class graphical_interface:
         """Rafraîchit textes, barres et graphes du panneau pour l'USV sélectionné."""
         d = _unpack(asset)
         belief = d.belief
-        pose, est, tgt, sp, psi_des = d.pose, d.est, d.tgt, d.sp, d.psi_des
+        pose, est, tgt, psi_des = d.pose, d.est, d.tgt, d.psi_des
         u, v, r, u_hat, v_hat, r_hat = d.u, d.v, d.r, d.u_hat, d.v_hat, d.r_hat
-        ul, ur, tl, tr = d.ul, d.ur, d.tl, d.tr
+        eta, nu = d.eta_des, d.nu_des
+        u_des = nu["u"]
         lims = entry["lims"]
         h = entry["hist"]
         changed = entry["dirty"]
@@ -2196,14 +2707,6 @@ class graphical_interface:
         p = self.panel
 
         # ---- échelles du panneau ----
-        if "motor" in changed:
-            lim = lims["motor_lim"]
-            p["ax_motor"].set_ylim(-lim * BAR_HEADROOM, lim * BAR_HEADROOM)
-            p["ax_cmd"].set_ylim(-lim * 1.08, lim * 1.08)
-        if "thrust" in changed:
-            lim = lims["thrust_lim"]
-            p["ax_thrust"].set_ylim(-lim * BAR_HEADROOM, lim * BAR_HEADROOM)
-            p["ax_thr"].set_ylim(-lim * 1.08, lim * 1.08)
         if "speed" in changed:
             p["ax_speed"].set_ylim(*self._speed_ylim(lims))
             p["ax_vbars"].set_ylim(*self._speed_bar_ylim(lims))
@@ -2215,62 +2718,76 @@ class graphical_interface:
         p["dash_speed_kn"].set_text(_fmt(u_hat * MS_TO_KN, ".1f", " kn"))
         p["gauge_fill"].set_width(gw * float(np.clip(u_hat / vmax, 0.0, 1.0)) if np.isfinite(u_hat) else 0.0)
         p["gauge_scale"].set_text(f"0-{vmax:g} m/s")
-        if sp is None:
+        if not np.isfinite(u_des):
             p["gauge_sp"].set_visible(False)
-            p["gauge_lbl"].set_text("no setpoint")
+            p["gauge_lbl"].set_text("no setpoint" if SHOW_NU_TAU_DES else "")
             p["gauge_lbl"].set_color(TEXT_DIM)
-            speed_err = None
         else:
-            x_sp = gx + gw * float(np.clip(sp / vmax, 0.0, 1.0))
+            x_sp = gx + gw * float(np.clip(u_des / vmax, 0.0, 1.0))
             p["gauge_sp"].set_xdata([x_sp, x_sp])
             p["gauge_sp"].set_visible(True)
-            speed_err = sp - u_hat if np.isfinite(u_hat) else None     # consigne - estimée
-            err_txt = "--" if speed_err is None else f"{speed_err:+.2f}"
-            p["gauge_lbl"].set_text(f"u_des {sp:.2f}  u_des-û {err_txt}")
-            ok = speed_err is not None and abs(speed_err) <= SPEED_TOL
-            p["gauge_lbl"].set_color(OK_COLOR if ok else WARN_COLOR)
+            speed_err = u_des - u_hat                              # consigne - estimée
+            p["gauge_lbl"].set_text(f"u_des {u_des:.2f}  u_des-û {_fmt(speed_err, '+.2f')}")
+            p["gauge_lbl"].set_color(OK_COLOR if abs(speed_err) <= SPEED_TOL else WARN_COLOR)
 
-        # ---- MISSION STATUS : cible, consignes ----
+        # ---- MISSION STATUS : cible, consignes η_des et ν_des ----
         rn = p["rows_n"]
-        rn[0].set_text(f'{belief["path_index"]}/{d.n_path}' if d.n_path else "--")
-        if tgt is None:
-            rn[1].set_text("--")
-            rn[2].set_text("--")
-        else:
-            rn[1].set_text(f'{tgt["x"]:.1f}, {tgt["y"]:.1f} m')
-            rn[2].set_text(_fmt(np.hypot(tgt["x"] - est["x"], tgt["y"] - est["y"]), ".1f", " m"))
-        rn[3].set_text("--" if psi_des is None else f"{np.degrees(psi_des) % 360.0:.1f} °")
-        rn[4].set_text("--" if sp is None else f"{sp:.2f} m/s")
+        path_index = d.belief.get("path_index")
+        rn[0].set_text(f"{path_index}/{d.n_path}" if d.n_path and path_index is not None else "--")
+        tx, ty = (_num(None if tgt is None else tgt.get(k)) for k in ("x", "y"))
+        has_tgt = np.isfinite(tx + ty)
+        rn[1].set_text(f"{tx:.1f}, {ty:.1f} m" if has_tgt else "--")
+        rn[2].set_text(_fmt(np.hypot(tx - est["x"], ty - est["y"]), ".1f", " m"))
+        rn[3].set_text(f'{eta["x"]:.1f}, {eta["y"]:.1f} m' if np.isfinite(eta["x"] + eta["y"]) else "--")
+        rn[4].set_text(_fmt(np.degrees(eta["psi_rad"]) % 360.0, ".1f", " °"))
+        if SHOW_NU_TAU_DES:
+            rn[5].set_text(f'{_fmt(nu["u"], "+.2f")} {_fmt(nu["v"], "+.2f")} '
+                           f'{_fmt(np.degrees(nu["r"]), "+.1f", "°/s")}')
 
-        # ---- ERRORS : suivi (consigne - estimé) puis estimation (estimé - vrai) ----
+        # ---- ERRORS : suivi (η_des - η̂, ν_des - ν̂) et estimation (estimé - vrai) ----
         rr = p["rows_er"]
-        if psi_des is None or not np.isfinite(est["psi_rad"]):
-            rr[0].set_text("--")
-            rr[0].set_color(TEXT)
+        e_psi = _wrap_deg(psi_des - est["psi_rad"]) if psi_des is not None else np.nan
+        # ---- erreur de cap sur le cercle trigonométrique du cadran α ----
+        if np.isfinite(e_psi):
+            th = np.radians(90.0 + np.linspace(0.0, e_psi, 90))
+            p["psi_arc"].set_data(1.38 * np.cos(th), 1.38 * np.sin(th))
+            p["psi_ray"].set_data([0.0, 1.38 * np.cos(th[-1])], [0.0, 1.38 * np.sin(th[-1])])
+            p["psi_dot"].set_data([1.38 * np.cos(th[-1])], [1.38 * np.sin(th[-1])])
+            th_m = np.radians(90.0 - e_psi)                # symétrique par rapport à l'axe 0°
+            p["psi_mirror"].set_data([1.38 * np.cos(th_m)], [1.38 * np.sin(th_m)])
+            p["psi_mirror_ray"].set_data([0.0, 1.38 * np.cos(th_m)], [0.0, 1.38 * np.sin(th_m)])
         else:
-            herr = _wrap_deg(psi_des - est["psi_rad"])
-            rr[0].set_text(f"{herr:+.1f} °")
-            rr[0].set_color(OK_COLOR if abs(herr) <= HEADING_TOL_DEG else WARN_COLOR)
-        if speed_err is None:
-            rr[1].set_text("--")
-            rr[1].set_color(TEXT)
-        else:
-            rr[1].set_text(f"{speed_err:+.2f} m/s")
-            rr[1].set_color(OK_COLOR if abs(speed_err) <= SPEED_TOL else WARN_COLOR)
-        rr[2].set_text(_fmt(np.hypot(pose["x"] - est["x"], pose["y"] - est["y"]), ".2f", " m"))
-        rr[3].set_text(_fmt(_wrap_deg(est["psi_rad"] - pose["psi_rad"]), "+.1f", " °"))
-        rr[4].set_text(_fmt(u_hat - u, "+.2f", " m/s"))
-        rr[5].set_text(_fmt(v_hat - v, "+.2f", " m/s"))
-        rr[6].set_text(_fmt(np.degrees(r_hat - r), "+.1f", " °/s"))
+            for key in ("psi_arc", "psi_ray", "psi_dot", "psi_mirror", "psi_mirror_ray"):
+                p[key].set_data([], [])
+        p["psi_text"].set_text(f'ψ err\n{_fmt(e_psi, "+.1f", "°")}')
+        tracking = (                                       # (valeur, format, tolérance ou None)
+            (np.hypot(eta["x"] - est["x"], eta["y"] - est["y"]), ".2f", None),
+            (e_psi, "+.1f", HEADING_TOL_DEG),
+            (u_des - u_hat, "+.2f", SPEED_TOL),
+            (nu["v"] - v_hat, "+.2f", V_TOL),
+            (np.degrees(nu["r"] - r_hat), "+.1f", R_TOL_DEG),
+        )
+        estimation = (
+            (np.hypot(pose["x"] - est["x"], pose["y"] - est["y"]), ".2f"),
+            (_wrap_deg(est["psi_rad"] - pose["psi_rad"]), "+.1f"),
+            (u_hat - u, "+.2f"),
+            (v_hat - v, "+.2f"),
+            (np.degrees(r_hat - r), "+.1f"),
+        )
+        for row, (cells, (err, spec, tol), (est_err, est_spec)) in enumerate(zip(rr, tracking, estimation)):
+            cells[0].set_text(_fmt(err, spec) if SHOW_NU_TAU_DES or row < 2 else "")
+            cells[0].set_color(TEXT if tol is None or not np.isfinite(err) else
+                               OK_COLOR if abs(err) <= tol else WARN_COLOR)
+            cells[1].set_text(_fmt(est_err, est_spec))
 
         # ---- GROUND TRUTH (simulateur) ----
         rk = p["rows_k"]
-        rk[0].set_text(f'{pose["x"]:.1f}, {pose["y"]:.1f} m')
-        rk[1].set_text(f'{np.degrees(pose["psi_rad"]) % 360.0:.1f} °')
-        rk[2].set_text(f"{u:+.2f} m/s")
-        rk[3].set_text(f"{v:+.2f} m/s")
-        rk[4].set_text(f"{np.degrees(r):+.1f} °/s")
-        rk[5].set_text(f"{_drift_deg(u, v):+.1f} °")
+        rk[0].set_text(f'{pose["x"]:.1f}, {pose["y"]:.1f} m' if np.isfinite(pose["x"] + pose["y"]) else "--")
+        rk[1].set_text(_fmt(np.degrees(pose["psi_rad"]) % 360.0, ".1f", " °"))
+        rk[2].set_text(_fmt(u, "+.2f", " m/s"))
+        rk[3].set_text(_fmt(v, "+.2f", " m/s"))
+        rk[4].set_text(_fmt(np.degrees(r), "+.1f", " °/s"))
+        rk[5].set_text(f"{_drift_deg(u, v):+.1f} °" if np.isfinite(u + v) else "--")
 
         # ---- BELIEF (brain) : mêmes grandeurs que la vérité terrain, version estimée ----
         re = p["rows_e"]
@@ -2282,22 +2799,34 @@ class graphical_interface:
         re[4].set_text(_fmt(np.degrees(r_hat), "+.1f", " °/s"))
         re[5].set_text(f"{_drift_deg(u_hat, v_hat):+.1f} °" if np.isfinite(u_hat + v_hat) else "--")
 
-        # ---- histogrammes ----
-        self._set_bars(p["motor_bars"], p["motor_texts"], (ul, ur))
-        self._set_bars(p["thrust_bars"], p["thrust_texts"], (tl, tr))
-        self._set_bars(p["vel_bars"], p["vel_texts"], (u, u_hat, np.nan if sp is None else sp))
-        p["thrust_title"].set_text(f"THRUST  Σ {tl + tr:+.2f} {THRUST_UNIT}")
+        # ---- propulseur : barre T, jauge α (commande en marqueur) ----
+        self._set_bars(p["thrust_bars"], p["thrust_texts"], (d.T,))
+        p["thrust_cmd"].set_data([-0.42, 0.42] if np.isfinite(d.T_cmd) else [],
+                                 [d.T_cmd, d.T_cmd] if np.isfinite(d.T_cmd) else [])
+        a_deg, ac_deg = np.degrees(d.alpha), np.degrees(d.alpha_cmd)
+        if np.isfinite(a_deg):                             # α > 0 : antihoraire (90° = axe longitudinal)
+            p["alpha_fill"].set_theta1(90.0 + min(a_deg, 0.0))
+            p["alpha_fill"].set_theta2(90.0 + max(a_deg, 0.0))
+            th = np.radians(90.0 + a_deg)
+            p["alpha_needle"].set_data([0.0, 0.95 * np.cos(th)], [0.0, 0.95 * np.sin(th)])
+        else:
+            p["alpha_needle"].set_data([], [])
+        p["alpha_fill"].set_visible(bool(np.isfinite(a_deg)))
+        if np.isfinite(ac_deg):
+            th = np.radians(90.0 + ac_deg)
+            p["alpha_cmd"].set_data([0.66 * np.cos(th), 1.08 * np.cos(th)],
+                                    [0.66 * np.sin(th), 1.08 * np.sin(th)])
+        else:
+            p["alpha_cmd"].set_data([], [])
+        p["alpha_text"].set_text(f'α\n{_fmt(a_deg, "+.1f", "°")}\ncmd\n{_fmt(ac_deg, "+.1f", "°")}')
+        p["thrust_title"].set_text(f'T {_fmt(d.T, ".1f", " " + THRUST_UNIT)} · α {_fmt(a_deg, "+.1f", "°")}')
+        self._set_bars(p["vel_bars"], p["vel_texts"], (u, u_hat, u_des))
 
         # ---- historiques glissants ----
         a = np.asarray(h, dtype=float)
         x = a[:, 0] - t_now                             # 0 = maintenant, négatif = passé
-        p["line_ul"].set_data(x, a[:, 1])
-        p["line_ur"].set_data(x, a[:, 2])
-        p["line_tl"].set_data(x, a[:, 3])
-        p["line_tr"].set_data(x, a[:, 4])
-        p["line_u"].set_data(x, a[:, 5])
-        p["line_est"].set_data(x, a[:, 6])
-        p["line_sp"].set_data(x, a[:, 7])
+        for col, key in enumerate(("line_t", "line_a", "line_tc", "line_ac", "line_u", "line_est", "line_sp"), 1):
+            p[key].set_data(x, a[:, col])
 
     def _update_debug(self, entry: dict, asset: dict, snap: dict):
         """Rafraîchit les tableaux et graphes de la page SIM DEBUG affichée."""
@@ -2310,13 +2839,12 @@ class graphical_interface:
         put(st[0], _num(snap.get("k")), ".0f")
         put(st[1], snap["time"], ".2f", " s")
         put(st[2], _num(snap.get("dt")) * 1000.0, ".1f", " ms")
-        put(st[3], _num((snap.get("timing") or {}).get("real_time_factor")), ".2f")
         clearance = val("debug.environment.clearance")
-        put(st[4], clearance, ".1f", " m")
-        st[4].set_color(BAD_COLOR if clearance <= 0 else
+        put(st[3], clearance, ".1f", " m")
+        st[3].set_color(BAD_COLOR if clearance <= 0 else
                         WARN_COLOR if clearance < CLEARANCE_WARN else TEXT)
         flags = (asset.get("debug") or {}).get("actuators") or {}
-        for cell, key in ((st[5], "cmd_saturated"), (st[6], "thrust_saturated")):
+        for cell, key in ((st[4], "T_saturated"), (st[5], "alpha_saturated")):
             flag = flags.get(key)
             cell.set_text("--" if flag is None else "▲ SATURATED" if flag else "● OK")
             cell.set_color(TEXT if flag is None else BAD_COLOR if flag else OK_COLOR)
@@ -2361,25 +2889,52 @@ class graphical_interface:
             put(kin[5], val("debug.errors.pos"), ".2f", " m")
 
         else:
-            cmd = [val("debug.actuators.cmd.Ul"), val("debug.actuators.cmd.Ur")]
-            tc = [val("debug.actuators.thrust_cmd.Tl"), val("debug.actuators.thrust_cmd.Tr")]
-            th = [val("debug.actuators.thrust.Tl"), val("debug.actuators.thrust.Tr")]
-            columns = [cmd, tc, th, [th[0] - tc[0], th[1] - tc[1]]]
-            for c, (left, right) in enumerate(columns):
-                for j, x in enumerate((left, right, left + right, right - left)):
-                    put(p["act"][j][c], x, "+.2f")
-            for j in range(2):
-                p["act"][j][0].set_color(BAD_COLOR if abs(cmd[j]) >= MOTOR_CMD_SAT else TEXT)
+            d = _unpack(asset)
+            # ---- chaîne actionneur : commande, appliqué, écart, % de la limite ----
+            chain = (("T", d.T_cmd, d.T, val("debug.actuators.T_err"), self.vehicle["T_max"], 1.0),
+                     ("alpha", d.alpha_cmd, d.alpha, val("debug.actuators.alpha_err"),
+                      self.vehicle["alpha_max"], _R2D))
+            for cells, (name, cmd, applied, err, limit, factor) in zip(p["act"], chain):
+                put(cells[0], cmd * factor)
+                put(cells[1], applied * factor)
+                put(cells[2], err * factor)
+                put(cells[3], 100.0 * abs(applied) / limit if limit else np.nan, ".0f", " %")
+                cells[0].set_color(BAD_COLOR if flags.get(f"{name}_saturated") else TEXT)
 
-            u_row, psi_row = p["ctl"]
-            put(u_row[0], val("belief.desired_speed"))
-            put(u_row[1], val("belief.estimated_speed.u_hat"))
-            put(u_row[2], val("debug.control.u_err"))
-            put(u_row[3], val("truth.speed.u"))
-            put(psi_row[0], val("belief.desired_heading", _R2D) % 360.0, ".1f")
-            put(psi_row[1], val("belief.estimated_pose.psi_rad", _R2D) % 360.0, ".1f")
-            put(psi_row[2], val("debug.control.psi_err", _R2D), "+.1f")
-            put(psi_row[3], val("truth.pose.psi_rad", _R2D) % 360.0, ".1f")
+            # ---- boucles de contrôle : η, ν, τ ----
+            eta, nu, tau, est, pose = d.eta_des, d.nu_des, d.tau_des, d.est, d.pose
+            deg = lambda x: np.degrees(x) % 360.0
+            wrapped = lambda x: _wrap_deg(x) if np.isfinite(x) else np.nan
+            psi_err = val("debug.control.psi_err")
+            eta_rows = (
+                (eta["x"], est["x"], eta["x"] - est["x"], pose["x"]),
+                (eta["y"], est["y"], eta["y"] - est["y"], pose["y"]),
+                (deg(eta["psi_rad"]), deg(est["psi_rad"]), wrapped(psi_err), deg(pose["psi_rad"])),
+            )
+            nu_rows = (
+                (nu["u"], d.u_hat, val("debug.control.u_err"), d.u),
+                (nu["v"], d.v_hat, nu["v"] - d.v_hat, d.v),
+                (np.degrees(nu["r"]), np.degrees(d.r_hat), np.degrees(nu["r"] - d.r_hat), np.degrees(d.r)),
+            )
+            if not SHOW_NU_TAU_DES:
+                nu_rows = tuple((row[1], row[3]) for row in nu_rows)
+            for table, rows, spec in ((p["eta"], eta_rows, "+.2f"), (p["nu"], nu_rows, "+.2f")):
+                for j, (cells, values) in enumerate(zip(table, rows)):
+                    for c, (cell, x) in enumerate(zip(cells, values)):
+                        angle = table is p["eta"] and j == 2 and c != 2
+                        put(cell, x, ".1f" if angle else spec)
+            x_tol = TAU_TOL_FRAC * self.vehicle["T_max"]
+            tolerances = (x_tol, None, x_tol * self.vehicle["prop_lever"])     # Y : sous-actionné, jamais WARN
+            for axis, cells, tol in zip("XYN", p["tau"], tolerances):
+                realized = val(f"debug.forces.propulsion.{axis}")
+                if not SHOW_NU_TAU_DES:
+                    put(cells[0], realized)
+                    continue
+                gap = realized - tau[axis]
+                put(cells[0], tau[axis])
+                put(cells[1], realized)
+                put(cells[2], gap)
+                cells[2].set_color(WARN_COLOR if tol is not None and np.isfinite(gap) and abs(gap) > tol else TEXT)
             for cell, (key, factor) in zip(p["err"], (("pos", 1.0), ("psi", _R2D), ("u", 1.0),
                                                       ("v", 1.0), ("r", _R2D))):
                 put(cell, val(f"debug.errors.{key}", factor))
@@ -2406,6 +2961,8 @@ class graphical_interface:
                     mid, half = (lo + hi) / 2.0, max((hi - lo) / 2.0, floor) * 1.1
                     ax.set_ylim(mid - half, mid + half)
                 continue
+            if scale in ("thrust", "alpha"):        # échelle fixe, posée à la construction
+                continue
             peak = float(np.abs(finite).max()) if finite.size else 0.0
             lim = _nice(max(peak, floor))
             ax.set_ylim(-0.05 * lim if scale == "pos" else -lim, lim)
@@ -2417,7 +2974,13 @@ def _panel_process_main(q_in, q_out, params: dict):
     puis tourne sur sa propre boucle Qt, à sa propre cadence."""
     msg = q_in.get(timeout=120)                         # ("snap", snapshot, couleurs)
     snap, colors = msg[1], msg[2]
-    gui = graphical_interface(params, lambda: {}, lambda: snap,
+    static = {"vehicle": params["vehicle"]}
+    replay = None
+    if "replay" in params:                              # replay : le panneau relit le run et suit le curseur de la carte
+        rp = params["replay"]
+        frames, times = read_frames(rp["run_dir"]) if "run_dir" in rp else (rp["frames"], rp["times"])
+        replay = ReplaySource(static, frames, times)
+    gui = graphical_interface(params, lambda: static, lambda: snap, replay=replay,
                               _role="panel", _ipc=(q_in, q_out), _colors=colors)
     gui._panel_ingest(snap, colors)
     gui._panel_refresh()
